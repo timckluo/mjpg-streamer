@@ -20,362 +20,280 @@
 #                                                                              #
 *******************************************************************************/
 
-/*
-  This output plugin is based on code from output_file.c
-  Writen by Dimitrios Zachariadis
-  Version 0.1, May 2010
-
-  It provides a mechanism to take snapshots with a trigger from a UDP packet.
-  The UDP msg contains the path for the snapshot jpeg file
-  It echoes the message received back to the sender, after taking the snapshot
-*/
-
+/* UDP snapshot protocol originally by Dimitrios Zachariadis (2010).
+ * Datagram filenames are now confined to --folder. */
+#include <errno.h>
+#include <fcntl.h>
+#include <getopt.h>
+#include <limits.h>
+#include <netdb.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <errno.h>
-#include <signal.h>
 #include <sys/socket.h>
-#include <resolv.h>
-#include <arpa/inet.h>
-#include <sys/types.h>
 #include <sys/stat.h>
-#include <getopt.h>
-#include <pthread.h>
-#include <fcntl.h>
-#include <time.h>
+#include <sys/wait.h>
 #include <syslog.h>
-
-#include <dirent.h>
-
+#include <time.h>
+#include <unistd.h>
 #include "../../utils.h"
 #include "../../mjpg_streamer.h"
 
-#define OUTPUT_PLUGIN_NAME "UDP output plugin"
+extern char **environ;
+typedef struct {
+    globals *global;
+    int input_number, socket_fd, folder_fd, delay, started;
+    char *address, *port, *command;
+    char folder[PATH_MAX];
+    pthread_t worker;
+    atomic_int stopping;
+    unsigned int counter;
+} udp_context;
+static udp_context servers[MAX_OUTPUT_PLUGINS];
 
-static pthread_t worker;
-static globals *pglobal;
-static int fd, delay, max_frame_size;
-static char *folder = "/tmp";
-static unsigned char *frame = NULL;
-static char *command = NULL;
-static int input_number = 0;
-
-// UDP port
-static int port = 0;
-
-/******************************************************************************
-Description.: print a help message
-Input Value.: -
-Return Value: -
-******************************************************************************/
-void help(void)
+static void help(void)
 {
-    fprintf(stderr, " ---------------------------------------------------------------\n" \
-            " Help for output plugin..: "OUTPUT_PLUGIN_NAME"\n" \
-            " ---------------------------------------------------------------\n" \
-            " The following parameters can be passed to this plugin:\n\n" \
-            " [-f | --folder ]........: folder to save pictures\n" \
-            " [-d | --delay ].........: delay after saving pictures in ms\n" \
-            " [-c | --command ].......: execute command after saveing picture\n" \
-            " [-p | --port ]..........: UDP port to listen for picture requests. UDP message is the filename to save\n\n" \
-            " [-i | --input ].......: read frames from the specified input plugin (first input plugin between the arguments is the 0th)\n\n" \
-            " ---------------------------------------------------------------\n");
+    fprintf(stderr, "UDP-triggered snapshots:\n"
+            "  -p, --port PORT     UDP request port (required)\n"
+            "  -l, --listen IP     Bind address (default 127.0.0.1)\n"
+            "  -f, --folder DIR    Existing snapshot directory (default /tmp)\n"
+            "  -d, --delay MS      Minimum delay after a request (default 0)\n"
+            "  -c, --command CMD   Command after saving; MJPG_FILE contains its path\n"
+            "  -i, --input INDEX   Input plugin (default 0)\n"
+            "Send a basename, e.g. event.jpg; success echoes the datagram.\n");
 }
 
-/******************************************************************************
-Description.: clean up allocated resources
-Input Value.: unused argument
-Return Value: -
-******************************************************************************/
-void worker_cleanup(void *arg)
+static int number(const char *text, int low, int high)
 {
-    static unsigned char first_run = 1;
+    char *end;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    return errno || end == text || *end || value < low || value > high ? -1 : (int)value;
+}
 
-    if(!first_run) {
-        DBG("already cleaned up resources\n");
+static int stopped(udp_context *context)
+{
+    return atomic_load(&context->stopping) || context->global->stop;
+}
+
+static void run_command(udp_context *context, const char *filename)
+{
+    if (!context->command)
+        return;
+    char full_path[PATH_MAX + 1100], variable[PATH_MAX + 1110];
+    snprintf(full_path, sizeof(full_path), "%s/%s", context->folder, filename);
+    snprintf(variable, sizeof(variable), "MJPG_FILE=%s", full_path);
+    size_t count = 0;
+    while (environ[count]) count++;
+    char **environment = calloc(count + 2, sizeof(char *));
+    char *script = malloc(strlen(context->command) + sizeof(" \"$MJPG_FILE\""));
+    if (!environment || !script) {
+        free(environment); free(script);
         return;
     }
-
-    first_run = 0;
-    OPRINT("cleaning up resources allocated by worker thread\n");
-
-    if(frame != NULL) {
-        free(frame);
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (strncmp(environ[i], "MJPG_FILE=", 10)) environment[used++] = environ[i];
+    environment[used] = variable;
+    sprintf(script, "%s \"$MJPG_FILE\"", context->command);
+    char *arguments[] = {"sh", "-c", script, NULL};
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    pid_t child;
+    int result = posix_spawn(&child, "/bin/sh", NULL, &attributes, arguments, environment);
+    posix_spawnattr_destroy(&attributes);
+    free(environment); free(script);
+    if (result != 0) {
+        OPRINT("could not launch snapshot command\n");
+        return;
     }
-    close(fd);
+    int status = 0;
+    for (int i = 0; i < 50 && !stopped(context); ++i) {
+        pid_t waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) {
+            if (!WIFEXITED(status) || WEXITSTATUS(status))
+                OPRINT("snapshot command failed\n");
+            return;
+        }
+        if (waited < 0 && errno != EINTR) return;
+        usleep(100000);
+    }
+    kill(-child, SIGKILL);
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    OPRINT("snapshot command stopped or timed out\n");
 }
 
-/******************************************************************************
-Description.: this is the main worker thread
-              it loops forever, grabs a fresh frame and stores it to file
-Input Value.:
-Return Value:
-******************************************************************************/
-void *worker_thread(void *arg)
+static int write_snapshot(udp_context *context, const char *filename)
 {
-    int ok = 1, frame_size = 0, rc = 0;
-    char buffer1[1024] = {0};
-    unsigned char *tmp_framebuffer = NULL;
-
-    /* set cleanup handler to cleanup allocated resources */
-    pthread_cleanup_push(worker_cleanup, NULL);
-
-    // set UDP server data structures ---------------------------
-    if(port <= 0) {
-        OPRINT("a valid UDP port must be provided\n");
-        return NULL;
+    input *in = &context->global->in[context->input_number];
+    unsigned char *frame = NULL;
+    size_t size = 0;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 2;
+    pthread_mutex_lock(&in->db);
+    int result = 0;
+    do {
+        result = pthread_cond_timedwait(&in->db_update, &in->db, &until);
+    } while (result == 0 && !stopped(context) && (in->size <= 0 || !in->buf));
+    if (!result && !stopped(context) && in->size > 0 && in->buf) {
+        size = in->size;
+        frame = malloc(size);
+        if (frame) memcpy(frame, in->buf, size);
     }
-    struct sockaddr_in addr;
-    int sd;
-    int bytes;
-    unsigned int addr_len = sizeof(addr);
-    char udpbuffer[1024] = {0};
-    sd = socket(PF_INET, SOCK_DGRAM, 0);
-    bzero(&addr, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
-    addr.sin_port = htons(port);
-    if(bind(sd, (struct sockaddr*)&addr, sizeof(addr)) != 0)
-        perror("bind");
-    // -----------------------------------------------------------
-
-    while(ok >= 0 && !pglobal->stop) {
-        DBG("waiting for a UDP message\n");
-
-        // UDP receive ---------------------------------------------
-        memset(udpbuffer, 0, sizeof(udpbuffer));
-        bytes = recvfrom(sd, udpbuffer, sizeof(udpbuffer), 0, (struct sockaddr*)&addr, &addr_len);
-        // ---------------------------------------------------------
-
-
-
-        DBG("waiting for fresh frame\n");
-        pthread_mutex_lock(&pglobal->in[input_number].db);
-        pthread_cond_wait(&pglobal->in[input_number].db_update, &pglobal->in[input_number].db);
-
-        /* read buffer */
-        frame_size = pglobal->in[input_number].size;
-
-        /* check if buffer for frame is large enough, increase it if necessary */
-        if(frame_size > max_frame_size) {
-            DBG("increasing buffer size to %d\n", frame_size);
-
-            max_frame_size = frame_size + (1 << 16);
-            if((tmp_framebuffer = realloc(frame, max_frame_size)) == NULL) {
-                pthread_mutex_unlock(&pglobal->in[input_number].db);
-                LOG("not enough memory\n");
-                return NULL;
-            }
-
-            frame = tmp_framebuffer;
-        }
-
-        /* copy frame to our local buffer now */
-        memcpy(frame, pglobal->in[input_number].buf, frame_size);
-
-        /* allow others to access the global buffer again */
-        pthread_mutex_unlock(&pglobal->in[input_number].db);
-
-        /* only save a file if a name came in with the UDP message */
-        if(strlen(udpbuffer) > 0) {
-            DBG("writing file: %s\n", udpbuffer);
-
-            /* open file for write. Path must pre-exist */
-            if((fd = open(udpbuffer, O_CREAT | O_RDWR | O_TRUNC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)) < 0) {
-                OPRINT("could not open the file %s\n", udpbuffer);
-                return NULL;
-            }
-
-            /* save picture to file */
-            if(write(fd, frame, frame_size) < 0) {
-                OPRINT("could not write to file %s\n", udpbuffer);
-                perror("write()");
-                close(fd);
-                return NULL;
-            }
-
-            close(fd);
-        }
-
-        // send back client's message that came in udpbuffer
-        sendto(sd, udpbuffer, bytes, 0, (struct sockaddr*)&addr, sizeof(addr));
-
-        /* call the command if user specified one, pass current filename as argument */
-        if(command != NULL) {
-            memset(buffer1, 0, sizeof(buffer1));
-
-            /* udpbuffer still contains the filename, pass it to the command as parameter */
-            snprintf(buffer1, sizeof(buffer1), "%s \"%s\"", command, udpbuffer);
-            DBG("calling command %s", buffer1);
-
-            /* in addition provide the filename as environment variable */
-            if((rc = setenv("MJPG_FILE", udpbuffer, 1)) != 0) {
-                LOG("setenv failed (return value %d)\n", rc);
-            }
-
-            /* execute the command now */
-            if((rc = system(buffer1)) != 0) {
-                LOG("command failed (return value %d)\n", rc);
-            }
-        }
-
-        /* if specified, wait now */
-        if(delay > 0) {
-            usleep(1000 * delay);
-        }
+    pthread_mutex_unlock(&in->db);
+    if (!frame) return -1;
+    char temporary[96];
+    snprintf(temporary, sizeof(temporary), ".mjpg-%ld-%d-%u.tmp", (long)getpid(),
+             context->socket_fd, context->counter++);
+    int fd = openat(context->folder_fd, temporary, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) { free(frame); return -1; }
+    size_t offset = 0;
+    while (offset < size) {
+        ssize_t written = write(fd, frame + offset, size - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        offset += written;
     }
+    free(frame);
+    result = offset == size && fsync(fd) == 0 ? 0 : -1;
+    if (close(fd) < 0) result = -1;
+    if (!result) result = renameat(context->folder_fd, temporary, context->folder_fd, filename);
+    if (result) unlinkat(context->folder_fd, temporary, 0);
+    return result;
+}
 
-    // close UDP port
-    if(port > 0)
-        close(sd);
-
-    /* cleanup now */
-    pthread_cleanup_pop(1);
-
+static void *worker_thread(void *arg)
+{
+    udp_context *context = arg;
+    while (!stopped(context)) {
+        struct pollfd ready = {context->socket_fd, POLLIN, 0};
+        if (poll(&ready, 1, 200) <= 0) continue;
+        struct sockaddr_storage peer;
+        socklen_t peer_size = sizeof(peer);
+        char request[1025];
+        ssize_t length = recvfrom(context->socket_fd, request, sizeof(request) - 1, MSG_TRUNC,
+                                  (struct sockaddr *)&peer, &peer_size);
+        if (length < 0) continue;
+        const char *reply = "ERROR invalid filename";
+        size_t reply_size = strlen(reply);
+        if (length > 0 && length < (ssize_t)sizeof(request) - 1 && !memchr(request, 0, length)) {
+            request[length] = 0;
+            const char *filename = request;
+            /* Accept old absolute requests only when they target the configured directory. */
+            size_t folder_size = strlen(context->folder);
+            if (!strncmp(filename, context->folder, folder_size) && filename[folder_size] == '/')
+                filename += folder_size + 1;
+            int valid = *filename && !strchr(filename, '/') && strcmp(filename, ".") && strcmp(filename, "..");
+            for (const unsigned char *c = (const unsigned char *)filename; *c; ++c)
+                if (*c < 32 || *c == 127) valid = 0;
+            if (valid) {
+                if (write_snapshot(context, filename) == 0) {
+                    reply = request; reply_size = length;
+                } else {
+                    reply = "ERROR snapshot failed"; reply_size = strlen(reply);
+                }
+            }
+            sendto(context->socket_fd, reply, reply_size, 0, (struct sockaddr *)&peer, peer_size);
+            if (reply == request) run_command(context, filename);
+        } else {
+            sendto(context->socket_fd, reply, reply_size, 0, (struct sockaddr *)&peer, peer_size);
+        }
+        for (int remaining = context->delay; remaining > 0 && !stopped(context); remaining -= 100)
+            usleep((remaining < 100 ? remaining : 100) * 1000);
+    }
     return NULL;
 }
 
-/*** plugin interface functions ***/
-/******************************************************************************
-Description.: this function is called first, in order to initialise
-              this plugin and pass a parameter string
-Input Value.: parameters
-Return Value: 0 if everything is ok, non-zero otherwise
-******************************************************************************/
-int output_init(output_parameter *param)
+int output_init(output_parameter *param, int id)
 {
-    int i;
-
-    delay = 0;
-
-    param->argv[0] = OUTPUT_PLUGIN_NAME;
-
-    /* show all parameters for DBG purposes */
-    for(i = 0; i < param->argc; i++) {
-        DBG("argv[%d]=%s\n", i, param->argv[i]);
-    }
-
+    if (id < 0 || id >= MAX_OUTPUT_PLUGINS) return 1;
+    udp_context *context = &servers[id];
+    context->global = param->global;
+    context->address = "127.0.0.1";
+    context->port = NULL;
+    context->folder_fd = context->socket_fd = -1;
+    const char *folder = "/tmp";
+    param->argv[0] = "UDP snapshots";
     reset_getopt();
-    while(1) {
-        int option_index = 0, c = 0;
-        static struct option long_options[] = {
-            {"h", no_argument, 0, 0
-            },
-            {"help", no_argument, 0, 0},
-            {"f", required_argument, 0, 0},
-            {"folder", required_argument, 0, 0},
-            {"d", required_argument, 0, 0},
-            {"delay", required_argument, 0, 0},
-            {"c", required_argument, 0, 0},
-            {"command", required_argument, 0, 0},
-            {"p", required_argument, 0, 0},
-            {"port", required_argument, 0, 0},
-            {"i", required_argument, 0, 0},
-            {"input", required_argument, 0, 0},
-            {0, 0, 0, 0}
-        };
-
-        c = getopt_long_only(param->argc, param->argv, "", long_options, &option_index);
-
-        /* no more options to parse */
-        if(c == -1) break;
-
-        /* unrecognized option */
-        if(c == '?') {
-            help();
-            return 1;
-        }
-
-        switch(option_index) {
-            /* h, help */
-        case 0:
-        case 1:
-            DBG("case 0,1\n");
-            help();
-            return 1;
-            break;
-
-            /* f, folder */
-        case 2:
-        case 3:
-            DBG("case 2,3\n");
-            folder = malloc(strlen(optarg) + 1);
-            strcpy(folder, optarg);
-            if(folder[strlen(folder)-1] == '/')
-                folder[strlen(folder)-1] = '\0';
-            break;
-
-            /* d, delay */
-        case 4:
-        case 5:
-            DBG("case 4,5\n");
-            delay = atoi(optarg);
-            break;
-
-            /* c, command */
-        case 6:
-        case 7:
-            DBG("case 6,7\n");
-            command = strdup(optarg);
-            break;
-            /* p, port */
-        case 8:
-        case 9:
-            DBG("case 8,9\n");
-            port = atoi(optarg);
-            break;
-            /* i, input */
-        case 10:
-        case 11:
-            DBG("case 10,11\n");
-            input_number = atoi(optarg);
-            break;
+    static const struct option options[] = {
+        {"help", no_argument, NULL, 'h'}, {"port", required_argument, NULL, 'p'},
+        {"listen", required_argument, NULL, 'l'}, {"folder", required_argument, NULL, 'f'},
+        {"delay", required_argument, NULL, 'd'}, {"command", required_argument, NULL, 'c'},
+        {"input", required_argument, NULL, 'i'}, {NULL, 0, NULL, 0}
+    };
+    int option;
+    while ((option = getopt_long_only(param->argc, param->argv, "hp:l:f:d:c:i:", options, NULL)) != -1) {
+        switch (option) {
+        case 'p': context->port = optarg; break;
+        case 'l': context->address = optarg; break;
+        case 'f': folder = optarg; break;
+        case 'd': context->delay = number(optarg, 0, 60000); break;
+        case 'c': context->command = optarg; break;
+        case 'i': context->input_number = number(optarg, 0, context->global->incnt - 1); break;
+        default: help(); return 1;
         }
     }
-
-    pglobal = param->global;
-    if(!(input_number < pglobal->incnt)) {
-        OPRINT("ERROR: the %d input_plugin number is too much only %d plugins loaded\n", input_number, pglobal->incnt);
+    if (!context->port || number(context->port, 1, 65535) < 0 || context->delay < 0 ||
+        context->input_number < 0 || context->input_number >= context->global->incnt ||
+        !realpath(folder, context->folder)) {
+        OPRINT("invalid UDP port, input, delay or output folder\n");
         return 1;
     }
-    OPRINT("input plugin.....: %d: %s\n", input_number, pglobal->in[input_number].plugin);
-    OPRINT("output folder.....: %s\n", folder);
-    OPRINT("delay after save..: %d\n", delay);
-    OPRINT("command...........: %s\n", (command == NULL) ? "disabled" : command);
-    if(port > 0) {
-        OPRINT("UDP port..........: %d\n", port);
-    } else {
-        OPRINT("UDP port..........: %s\n", "disabled");
+    context->folder_fd = open(context->folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (context->folder_fd < 0) return 1;
+    struct addrinfo hints = {0}, *addresses = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(context->address, context->port, &hints, &addresses)) {
+        close(context->folder_fd);
+        return 1;
     }
+    for (struct addrinfo *address = addresses; address; address = address->ai_next) {
+        int fd = socket(address->ai_family, address->ai_socktype | SOCK_CLOEXEC, address->ai_protocol);
+        if (fd < 0) continue;
+        if (bind(fd, address->ai_addr, address->ai_addrlen) == 0) {
+            context->socket_fd = fd;
+            break;
+        }
+        close(fd);
+    }
+    freeaddrinfo(addresses);
+    if (context->socket_fd < 0) {
+        OPRINT("could not bind UDP listener on %s:%s\n", context->address, context->port);
+        close(context->folder_fd);
+        return 1;
+    }
+    OPRINT("UDP snapshots on %s:%s, folder %s, input %d\n", context->address,
+           context->port, context->folder, context->input_number);
     return 0;
 }
 
-/******************************************************************************
-Description.: calling this function stops the worker thread
-Input Value.: -
-Return Value: always 0
-******************************************************************************/
-int output_stop(int id)
-{
-    DBG("will cancel worker thread\n");
-    pthread_cancel(worker);
-    return 0;
-}
-
-/******************************************************************************
-Description.: calling this function creates and starts the worker thread
-Input Value.: -
-Return Value: always 0
-******************************************************************************/
 int output_run(int id)
 {
-    DBG("launching worker thread\n");
-    pthread_create(&worker, 0, worker_thread, NULL);
-    pthread_detach(worker);
-    return 0;
+    udp_context *context = &servers[id];
+    int result = pthread_create(&context->worker, NULL, worker_thread, context);
+    context->started = result == 0;
+    return result;
 }
 
-
+int output_stop(int id)
+{
+    udp_context *context = &servers[id];
+    atomic_store(&context->stopping, 1);
+    input *in = &context->global->in[context->input_number];
+    pthread_mutex_lock(&in->db);
+    pthread_cond_broadcast(&in->db_update);
+    pthread_mutex_unlock(&in->db);
+    if (context->started) pthread_join(context->worker, NULL);
+    close(context->socket_fd);
+    close(context->folder_fd);
+    return 0;
+}

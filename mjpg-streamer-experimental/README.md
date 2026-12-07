@@ -33,10 +33,13 @@ Input plugins:
 
 Output plugins:
 
+**The repaired RTSP and UDP output plugins have only been tested on Raspberry Pi 5
+running Raspberry Pi OS. Other hardware and operating systems are unverified.**
+
 * output_file
 * output_http ([documentation](plugins/output_http/README.md))
-* ~output_rtsp~ (not functional)
-* ~output_udp~ (not functional)
+* output_rtsp ([documentation](plugins/output_rtsp/README.md)): RTSP/RTP JPEG streaming
+* output_udp ([documentation](plugins/output_udp/README.md)): UDP-triggered snapshots
 * output_viewer ([documentation](plugins/output_viewer/README.md))
 
 

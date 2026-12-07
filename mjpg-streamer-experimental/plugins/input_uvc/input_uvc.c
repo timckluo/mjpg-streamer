@@ -490,6 +490,7 @@ int input_stop(int id)
     
     DBG("will cancel camera thread #%02d\n", id);
     pthread_cancel(pctx->threadID);
+    pthread_join(pctx->threadID, NULL);
     return 0;
 }
 
@@ -513,7 +514,6 @@ int input_run(int id)
     DBG("launching camera thread #%02d\n", id);
     /* create thread and pass context to thread function */
     pthread_create(&(pctx->threadID), NULL, cam_thread, in);
-    pthread_detach(pctx->threadID);
     return 0;
 }
 
@@ -829,6 +829,8 @@ void *cam_thread(void *arg)
                 DBG("Lagg: %ld\n", (current - last) - pcontext->videoIn->frame_period_time);
             }
 
+            int cancel_state;
+            pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
             /* copy JPG picture to global buffer */
             pthread_mutex_lock(&pglobal->in[pcontext->id].db);
 
@@ -868,6 +870,7 @@ void *cam_thread(void *arg)
             /* signal fresh_frame */
             pthread_cond_broadcast(&pglobal->in[pcontext->id].db_update);
             pthread_mutex_unlock(&pglobal->in[pcontext->id].db);
+            pthread_setcancelstate(cancel_state, NULL);
         }
 
 other_select_handlers:
@@ -919,9 +922,12 @@ void cam_cleanup(void *arg)
         pctx->videoIn = NULL;
     }
     
+    pthread_mutex_lock(&in->db);
     free(in->buf);
     in->buf = NULL;
     in->size = 0;
+    pthread_cond_broadcast(&in->db_update);
+    pthread_mutex_unlock(&in->db);
 }
 
 /******************************************************************************

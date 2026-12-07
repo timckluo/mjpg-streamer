@@ -181,6 +181,7 @@ int input_stop(int id)
 {
     DBG("will cancel input thread\n");
     pthread_cancel(worker);
+    pthread_join(worker, NULL);
     return 0;
 }
 
@@ -215,7 +216,6 @@ int input_run(int id)
         exit(EXIT_FAILURE);
     }
 
-    pthread_detach(worker);
 
     return 0;
 }
@@ -329,6 +329,9 @@ void *worker_thread(void *arg)
 
         filesize = stats.st_size;
 
+        /* Cancellation must not leave the shared buffer mutex locked. */
+        int cancel_state;
+        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
         /* copy frame from file to global buffer */
         pthread_mutex_lock(&pglobal->in[plugin_number].db);
 
@@ -340,6 +343,10 @@ void *worker_thread(void *arg)
 
         if(pglobal->in[plugin_number].buf == NULL) {
             fprintf(stderr, "could not allocate memory\n");
+            pglobal->in[plugin_number].size = 0;
+            pthread_mutex_unlock(&pglobal->in[plugin_number].db);
+            close(file);
+            pthread_setcancelstate(cancel_state, NULL);
             break;
         }
 
@@ -348,6 +355,7 @@ void *worker_thread(void *arg)
             free(pglobal->in[plugin_number].buf); pglobal->in[plugin_number].buf = NULL; pglobal->in[plugin_number].size = 0;
             pthread_mutex_unlock(&pglobal->in[plugin_number].db);
             close(file);
+            pthread_setcancelstate(cancel_state, NULL);
             break;
         }
 
@@ -357,6 +365,7 @@ void *worker_thread(void *arg)
         /* signal fresh_frame */
         pthread_cond_broadcast(&pglobal->in[plugin_number].db_update);
         pthread_mutex_unlock(&pglobal->in[plugin_number].db);
+        pthread_setcancelstate(cancel_state, NULL);
 
         close(file);
 
@@ -397,7 +406,12 @@ void worker_cleanup(void *arg)
     first_run = 0;
     DBG("cleaning up resources allocated by input thread\n");
 
-    if(pglobal->in[plugin_number].buf != NULL) free(pglobal->in[plugin_number].buf);
+    pthread_mutex_lock(&pglobal->in[plugin_number].db);
+    free(pglobal->in[plugin_number].buf);
+    pglobal->in[plugin_number].buf = NULL;
+    pglobal->in[plugin_number].size = 0;
+    pthread_cond_broadcast(&pglobal->in[plugin_number].db_update);
+    pthread_mutex_unlock(&pglobal->in[plugin_number].db);
 
     free(ev);
 

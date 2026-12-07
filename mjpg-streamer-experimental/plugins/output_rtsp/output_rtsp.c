@@ -20,322 +20,299 @@
 #                                                                              #
 *******************************************************************************/
 
-/*
-  This output plugin is based on code from output_file.c
-  Writen by Dimitrios Zachariadis
-  Version 0.1, May 2010
-
-  It provides a mechanism to take snapshots with a trigger from a UDP packet.
-  The UDP msg contains the path for the snapshot jpeg file
-  It echoes the message received back to the sender, after taking the snapshot
-*/
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
-#include <string.h>
-#include <sys/ioctl.h>
+/* RTSP/RTP JPEG output using GStreamer's session and transport implementation. */
 #include <errno.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <resolv.h>
-#include <arpa/inet.h>
-#include <sys/types.h>
-#include <sys/stat.h>
 #include <getopt.h>
 #include <pthread.h>
-#include <fcntl.h>
-#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <syslog.h>
-
-#include <dirent.h>
-
-
+#include <time.h>
+#include <gst/app/gstappsrc.h>
+#include <gst/rtsp-server/rtsp-server.h>
 #include "../../utils.h"
 #include "../../mjpg_streamer.h"
 
-#define OUTPUT_PLUGIN_NAME "RTSP output plugin"
+typedef struct {
+    globals *global;
+    int input_number;
+    char *address, *port, *path;
+    GstRTSPServer *server;
+    GMainContext *main_context;
+    GMainLoop *loop;
+    guint source_id, cleanup_id;
+    pthread_t worker;
+    gint stopping;
+    int started;
+} rtsp_context;
 
-enum RTSP_State {
-    RTSP_State_Setup,
-    RTSP_State_Playing,
-    RTSP_State_Paused,
-    RTSP_State_Teardown,
-};
+typedef struct {
+    rtsp_context *context;
+    int first, width, height;
+} media_context;
 
-static pthread_t worker;
-static globals *pglobal;
-static int fd, max_frame_size;
-static unsigned char *frame = NULL;
-static char *command = NULL;
-static int input_number = 0;
+static rtsp_context servers[MAX_OUTPUT_PLUGINS];
+static unsigned int active_servers;
 
-// UDP port
-static int port = 554;
-
-/******************************************************************************
-Description.: print a help message
-Input Value.: -
-Return Value: -
-******************************************************************************/
-void help(void)
+static void help(void)
 {
-    fprintf(stderr, " ---------------------------------------------------------------\n" \
-            " Help for output plugin..: "OUTPUT_PLUGIN_NAME"\n" \
-            " ---------------------------------------------------------------\n" \
-            " The following parameters can be passed to this plugin:\n\n" \
-            " [-p | --port ]..........: UDP port to listen for picture requests. UDP message is the filename to save\n\n" \
-            " [-i | --input ].......: read frames from the specified input plugin (first input plugin between the arguments is the 0th)\n\n" \
-            " ---------------------------------------------------------------\n");
+    fprintf(stderr, "RTSP output (RTP/JPEG):\n"
+            "  -p, --port PORT     RTSP TCP port (default 8554)\n"
+            "  -l, --listen IP     Bind address (default 127.0.0.1)\n"
+            "  -m, --mount PATH    Stream path (default /stream)\n"
+            "  -i, --input INDEX   Input plugin (default 0)\n");
 }
 
-/******************************************************************************
-Description.: clean up allocated resources
-Input Value.: unused argument
-Return Value: -
-******************************************************************************/
-void worker_cleanup(void *arg)
+static int number(const char *text, int low, int high)
 {
-    static unsigned char first_run = 1;
+    char *end;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    return errno || end == text || *end || value < low || value > high ? -1 : (int)value;
+}
 
-    if(!first_run) {
-        DBG("already cleaned up resources\n");
+/* Only parse JPEG framing; RTP payloads and quantization are handled by GStreamer. */
+static int jpeg_size(const unsigned char *data, size_t size, int *width, int *height)
+{
+    size_t offset = 2;
+    if (size < 4 || data[0] != 0xff || data[1] != 0xd8)
+        return -1;
+    while (offset + 3 < size) {
+        if (data[offset++] != 0xff)
+            return -1;
+        while (offset < size && data[offset] == 0xff)
+            offset++;
+        if (offset >= size)
+            return -1;
+        unsigned char marker = data[offset++];
+        if (marker == 0xda || marker == 0xd9)
+            return -1;
+        if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8))
+            continue;
+        if (offset + 2 > size)
+            return -1;
+        size_t length = ((size_t)data[offset] << 8) | data[offset + 1];
+        if (length < 2 || length > size - offset)
+            return -1;
+        if (marker == 0xc0 || marker == 0xc1 || marker == 0xc2) {
+            if (length < 8)
+                return -1;
+            *height = ((int)data[offset + 3] << 8) | data[offset + 4];
+            *width = ((int)data[offset + 5] << 8) | data[offset + 6];
+            return *width && *height ? 0 : -1;
+        }
+        offset += length;
+    }
+    return -1;
+}
+
+static void need_data(GstElement *source, guint requested, gpointer user_data)
+{
+    media_context *media = user_data;
+    rtsp_context *context = media->context;
+    input *in = &context->global->in[context->input_number];
+    GstBuffer *buffer = NULL;
+    int width = 0, height = 0;
+    (void)requested;
+    pthread_mutex_lock(&in->db);
+    /* Bound every wait so camera loss cannot prevent RTSP shutdown. */
+    while (!g_atomic_int_get(&context->stopping) && !context->global->stop) {
+        if (!media->first || in->size <= 0) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec++;
+            pthread_cond_timedwait(&in->db_update, &in->db, &until);
+        }
+        media->first = 0;
+        if (g_atomic_int_get(&context->stopping) || context->global->stop)
+            break;
+        if (in->size > 0 && in->buf &&
+            jpeg_size(in->buf, in->size, &width, &height) == 0) {
+            buffer = gst_buffer_new_allocate(NULL, in->size, NULL);
+            if (buffer)
+                gst_buffer_fill(buffer, 0, in->buf, in->size);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&in->db);
+    if (!buffer) {
+        gst_app_src_end_of_stream(GST_APP_SRC(source));
         return;
     }
-
-    first_run = 0;
-    OPRINT("cleaning up resources allocated by worker thread\n");
-
-    if(frame != NULL) {
-        free(frame);
+    if (width != media->width || height != media->height) {
+        GstCaps *caps = gst_caps_new_simple("image/jpeg", "width", G_TYPE_INT, width,
+                                           "height", G_TYPE_INT, height,
+                                           "framerate", GST_TYPE_FRACTION, 0, 1, NULL);
+        gst_app_src_set_caps(GST_APP_SRC(source), caps);
+        gst_caps_unref(caps);
+        media->width = width;
+        media->height = height;
     }
-    close(fd);
+    gst_app_src_push_buffer(GST_APP_SRC(source), buffer);
 }
 
-/******************************************************************************
-Description.: this is the main worker thread
-              it loops forever, grabs a fresh frame and stores it to file
-Input Value.:
-Return Value:
-******************************************************************************/
-void *worker_thread(void *arg)
+static void configure_media(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer user_data)
 {
-    int ok = 1, frame_size = 0, rc = 0;
-    char buffer1[1024] = {0};
-    unsigned char *tmp_framebuffer = NULL;
+    GstElement *element = gst_rtsp_media_get_element(media);
+    GstElement *source = gst_bin_get_by_name_recurse_up(GST_BIN(element), "camera");
+    media_context *context = g_new0(media_context, 1);
+    (void)factory;
+    context->context = user_data;
+    context->first = 1;
+    /* Lifetime is tied to appsrc: streaming callbacks finish before it is freed. */
+    g_object_set_data_full(G_OBJECT(source), "camera-context", context, g_free);
+    g_signal_connect(source, "need-data", G_CALLBACK(need_data), context);
+    gst_object_unref(source);
+    gst_object_unref(element);
+}
 
-    /* set cleanup handler to cleanup allocated resources */
-    pthread_cleanup_push(worker_cleanup, NULL);
+static gboolean cleanup_sessions(gpointer user_data)
+{
+    rtsp_context *context = user_data;
+    GstRTSPSessionPool *pool = gst_rtsp_server_get_session_pool(context->server);
+    gst_rtsp_session_pool_cleanup(pool);
+    g_object_unref(pool);
+    return G_SOURCE_CONTINUE;
+}
 
-    // set UDP server data structures ---------------------------
-    if(port <= 0) {
-        OPRINT("a valid UDP port must be provided\n");
-        return NULL;
-    }
-    struct sockaddr_in addr;
-    int sd;
-    int bytes;
-    unsigned int addr_len = sizeof(addr);
-    char udpbuffer[1024] = {0};
-    sd = socket(PF_INET, SOCK_DGRAM, 0);
-    bzero(&addr, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
-    addr.sin_port = htons(port);
-    if(bind(sd, (struct sockaddr*)&addr, sizeof(addr)) != 0)
-        perror("bind");
-    // -----------------------------------------------------------
-
-    while(ok >= 0 && !pglobal->stop) {
-        DBG("waiting for a UDP message\n");
-
-        // UDP receive ---------------------------------------------
-        memset(udpbuffer, 0, sizeof(udpbuffer));
-        bytes = recvfrom(sd, udpbuffer, sizeof(udpbuffer), 0, (struct sockaddr*)&addr, &addr_len);
-        // ---------------------------------------------------------
-
-
-
-        DBG("waiting for fresh frame\n");
-        pthread_mutex_lock(&pglobal->in[input_number].db);
-        pthread_cond_wait(&pglobal->in[input_number].db_update, &pglobal->in[input_number].db);
-
-        /* read buffer */
-        frame_size = pglobal->in[input_number].size;
-
-        /* check if buffer for frame is large enough, increase it if necessary */
-        if(frame_size > max_frame_size) {
-            DBG("increasing buffer size to %d\n", frame_size);
-
-            max_frame_size = frame_size + (1 << 16);
-            if((tmp_framebuffer = realloc(frame, max_frame_size)) == NULL) {
-                pthread_mutex_unlock(&pglobal->in[input_number].db);
-                LOG("not enough memory\n");
-                return NULL;
-            }
-
-            frame = tmp_framebuffer;
-        }
-
-        /* copy frame to our local buffer now */
-        memcpy(frame, pglobal->in[input_number].buf, frame_size);
-
-        /* allow others to access the global buffer again */
-        pthread_mutex_unlock(&pglobal->in[input_number].db);
-
-        /* only save a file if a name came in with the UDP message */
-        if(strlen(udpbuffer) > 0) {
-            DBG("writing file: %s\n", udpbuffer);
-
-            /* open file for write. Path must pre-exist */
-            if((fd = open(udpbuffer, O_CREAT | O_RDWR | O_TRUNC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)) < 0) {
-                OPRINT("could not open the file %s\n", udpbuffer);
-                return NULL;
-            }
-
-            /* save picture to file */
-            if(write(fd, frame, frame_size) < 0) {
-                OPRINT("could not write to file %s\n", udpbuffer);
-                perror("write()");
-                close(fd);
-                return NULL;
-            }
-
-            close(fd);
-        }
-
-        // send back client's message that came in udpbuffer
-        sendto(sd, udpbuffer, bytes, 0, (struct sockaddr*)&addr, sizeof(addr));
-
-        /* call the command if user specified one, pass current filename as argument */
-        if(command != NULL) {
-            memset(buffer1, 0, sizeof(buffer1));
-
-            /* udpbuffer still contains the filename, pass it to the command as parameter */
-            snprintf(buffer1, sizeof(buffer1), "%s \"%s\"", command, udpbuffer);
-            DBG("calling command %s", buffer1);
-
-            /* in addition provide the filename as environment variable */
-            if((rc = setenv("MJPG_FILE", udpbuffer, 1)) != 0) {
-                LOG("setenv failed (return value %d)\n", rc);
-            }
-
-            /* execute the command now */
-            if((rc = system(buffer1)) != 0) {
-                LOG("command failed (return value %d)\n", rc);
-            }
-        }
-    }
-
-    // close UDP port
-    if(port > 0)
-        close(sd);
-
-    /* cleanup now */
-    pthread_cleanup_pop(1);
-
+static void *worker_thread(void *arg)
+{
+    rtsp_context *context = arg;
+    g_main_context_push_thread_default(context->main_context);
+    g_main_loop_run(context->loop);
+    g_main_context_pop_thread_default(context->main_context);
     return NULL;
 }
 
-/*** plugin interface functions ***/
-/******************************************************************************
-Description.: this function is called first, in order to initialise
-              this plugin and pass a parameter string
-Input Value.: parameters
-Return Value: 0 if everything is ok, non-zero otherwise
-******************************************************************************/
-int output_init(output_parameter *param)
+int output_init(output_parameter *param, int id)
 {
-    int i;
-
-    param->argv[0] = OUTPUT_PLUGIN_NAME;
-
-    /* show all parameters for DBG purposes */
-    for(i = 0; i < param->argc; i++) {
-        DBG("argv[%d]=%s\n", i, param->argv[i]);
-    }
-
+    if (id < 0 || id >= MAX_OUTPUT_PLUGINS)
+        return 1;
+    rtsp_context *context = &servers[id];
+    context->global = param->global;
+    context->address = "127.0.0.1";
+    context->port = "8554";
+    context->path = "/stream";
+    context->input_number = 0;
+    param->argv[0] = "RTSP output";
     reset_getopt();
-    while(1) {
-        int option_index = 0, c = 0;
-        static struct option long_options[] = {
-            {"h", no_argument, 0, 0
-            },
-            {"help", no_argument, 0, 0},
-            {"p", required_argument, 0, 0},
-            {"port", required_argument, 0, 0},
-            {"i", required_argument, 0, 0},
-            {"input", required_argument, 0, 0},
-            {0, 0, 0, 0}
-        };
-
-        c = getopt_long_only(param->argc, param->argv, "", long_options, &option_index);
-
-        /* no more options to parse */
-        if(c == -1) break;
-
-        /* unrecognized option */
-        if(c == '?') {
-            help();
-            return 1;
-        }
-
-        switch(option_index) {
-            /* h, help */
-        case 0:
-        case 1:
-            DBG("case 0,1\n");
-            help();
-            return 1;
-            break;
-        case 2:
-        case 3:
-            DBG("case 2,3\n");
-            port = atoi(optarg);
-            break;
-            /* i, input */
-        case 4:
-        case 5:
-            DBG("case 4,5\n");
-            input_number = atoi(optarg);
-            break;
+    static const struct option options[] = {
+        {"help", no_argument, NULL, 'h'}, {"port", required_argument, NULL, 'p'},
+        {"listen", required_argument, NULL, 'l'}, {"mount", required_argument, NULL, 'm'},
+        {"input", required_argument, NULL, 'i'}, {NULL, 0, NULL, 0}
+    };
+    int option;
+    while ((option = getopt_long_only(param->argc, param->argv, "hp:l:m:i:", options, NULL)) != -1) {
+        switch (option) {
+        case 'p': context->port = optarg; break;
+        case 'l': context->address = optarg; break;
+        case 'm': context->path = optarg; break;
+        case 'i': context->input_number = number(optarg, 0, context->global->incnt - 1); break;
+        default: help(); return 1;
         }
     }
-
-    pglobal = param->global;
-    if(!(input_number < pglobal->incnt)) {
-        OPRINT("ERROR: the %d input_plugin number is too much only %d plugins loaded\n", input_number, pglobal->incnt);
+    if (number(context->port, 1, 65535) < 0 || context->input_number < 0 ||
+        context->input_number >= context->global->incnt || context->path[0] != '/' ||
+        strpbrk(context->path, " \t\r\n?#")) {
+        OPRINT("invalid RTSP port, input or mount path\n");
         return 1;
     }
-
-    OPRINT("input plugin.....: %d: %s\n", input_number, pglobal->in[input_number].plugin);
-    OPRINT("UDP port..........: %d\n", port);
+    GError *error = NULL;
+    if (!gst_init_check(NULL, NULL, &error)) {
+        OPRINT("GStreamer initialization failed: %s\n", error ? error->message : "unknown");
+        g_clear_error(&error);
+        return 1;
+    }
+    GstElement *payloader = gst_element_factory_make("rtpjpegpay", NULL);
+    GstElement *source = gst_element_factory_make("appsrc", NULL);
+    if (!payloader || !source) {
+        OPRINT("missing GStreamer appsrc/rtpjpegpay; install base and good plugins\n");
+        if (payloader) gst_object_unref(payloader);
+        if (source) gst_object_unref(source);
+        return 1;
+    }
+    gst_object_unref(payloader);
+    gst_object_unref(source);
+    context->main_context = g_main_context_new();
+    context->loop = g_main_loop_new(context->main_context, FALSE);
+    context->server = gst_rtsp_server_new();
+    gst_rtsp_server_set_address(context->server, context->address);
+    gst_rtsp_server_set_service(context->server, context->port);
+    GstRTSPMountPoints *mounts = gst_rtsp_server_get_mount_points(context->server);
+    GstRTSPMediaFactory *factory = gst_rtsp_media_factory_new();
+    gst_rtsp_media_factory_set_launch(factory,
+        "( appsrc name=camera is-live=true format=time do-timestamp=true block=false "
+        "max-bytes=0 ! queue max-size-buffers=2 leaky=downstream ! rtpjpegpay name=pay0 pt=26 )");
+    gst_rtsp_media_factory_set_shared(factory, TRUE);
+    g_signal_connect(factory, "media-configure", G_CALLBACK(configure_media), context);
+    gst_rtsp_mount_points_add_factory(mounts, context->path, factory);
+    g_object_unref(mounts);
+    context->source_id = gst_rtsp_server_attach(context->server, context->main_context);
+    if (!context->source_id) {
+        OPRINT("could not bind RTSP listener on %s:%s\n", context->address, context->port);
+        g_object_unref(context->server);
+        g_main_loop_unref(context->loop);
+        g_main_context_unref(context->main_context);
+        return 1;
+    }
+    GSource *cleanup = g_timeout_source_new_seconds(2);
+    g_source_set_callback(cleanup, cleanup_sessions, context, NULL);
+    context->cleanup_id = g_source_attach(cleanup, context->main_context);
+    g_source_unref(cleanup);
+    active_servers++;
+    OPRINT("RTSP listening on %s:%s%s (input %d)\n", context->address, context->port,
+           context->path, context->input_number);
     return 0;
 }
 
-/******************************************************************************
-Description.: calling this function stops the worker thread
-Input Value.: -
-Return Value: always 0
-******************************************************************************/
-int output_stop(int id)
-{
-    DBG("will cancel worker thread\n");
-    pthread_cancel(worker);
-    return 0;
-}
-
-/******************************************************************************
-Description.: calling this function creates and starts the worker thread
-Input Value.: -
-Return Value: always 0
-******************************************************************************/
 int output_run(int id)
 {
-    DBG("launching worker thread\n");
-    pthread_create(&worker, 0, worker_thread, NULL);
-    pthread_detach(worker);
-    return 0;
+    rtsp_context *context = &servers[id];
+    int result = pthread_create(&context->worker, NULL, worker_thread, context);
+    context->started = result == 0;
+    return result;
 }
 
+static GstRTSPFilterResult remove_client(GstRTSPServer *server, GstRTSPClient *client, gpointer data)
+{
+    (void)server; (void)data;
+    gst_rtsp_client_close(client);
+    return GST_RTSP_FILTER_REMOVE;
+}
 
+static GstRTSPFilterResult remove_session(GstRTSPSessionPool *pool, GstRTSPSession *session, gpointer data)
+{
+    (void)pool; (void)session; (void)data;
+    return GST_RTSP_FILTER_REMOVE;
+}
+
+int output_stop(int id)
+{
+    rtsp_context *context = &servers[id];
+    g_atomic_int_set(&context->stopping, 1);
+    input *in = &context->global->in[context->input_number];
+    pthread_mutex_lock(&in->db);
+    pthread_cond_broadcast(&in->db_update);
+    pthread_mutex_unlock(&in->db);
+    gst_rtsp_server_client_filter(context->server, remove_client, NULL);
+    g_main_loop_quit(context->loop);
+    if (context->started)
+        pthread_join(context->worker, NULL);
+    GstRTSPSessionPool *pool = gst_rtsp_server_get_session_pool(context->server);
+    gst_rtsp_session_pool_filter(pool, remove_session, NULL);
+    g_object_unref(pool);
+    GSource *cleanup = g_main_context_find_source_by_id(context->main_context, context->cleanup_id);
+    if (cleanup) g_source_destroy(cleanup);
+    GSource *source = g_main_context_find_source_by_id(context->main_context, context->source_id);
+    if (source) g_source_destroy(source);
+    g_object_unref(context->server);
+    g_main_loop_unref(context->loop);
+    g_main_context_unref(context->main_context);
+    if (--active_servers == 0) {
+        /* dlclose follows output_stop: no library task may outlive this module. */
+        gst_rtsp_thread_pool_cleanup();
+        gst_deinit();
+    }
+    return 0;
+}
