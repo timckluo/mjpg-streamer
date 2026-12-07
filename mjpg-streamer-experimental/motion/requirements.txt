@@ -1,0 +1,3 @@
+# Distribution packages python3-numpy and python3-pil also work.
+numpy>=1.24
+Pillow>=9.4

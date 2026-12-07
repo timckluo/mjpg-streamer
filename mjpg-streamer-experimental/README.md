@@ -67,3 +67,11 @@ sudo install -m 755 _build/plugins/output_http/output_http.so /usr/local/lib/mjp
 
 Stop the streamer before replacing loaded plugins, then run `./start-1080p.sh`.
 The HTTP command endpoint must remain enabled for live controls.
+
+### Configurable motion detection
+
+Open **Motion detection** from the Home or Stream page, or visit port `8081`.
+The companion service supports multiple detection rectangles, visual alerts,
+event snapshots, MP4 clips, and JSON webhook notifications. Each response is
+independently configurable. See [motion/README.md](motion/README.md) for setup,
+settings, storage limits, and tests. Detection and recording start disabled.

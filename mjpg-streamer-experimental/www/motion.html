@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Motion detection</title></head>
+<body><p><a id="motion-link" href="#">Open motion detection settings</a></p>
+<script>
+var destination = new URL(window.location.href);
+destination.port = '8081'; destination.pathname = '/'; destination.search = ''; destination.hash = '';
+document.getElementById('motion-link').href = destination.href;
+window.location.replace(destination.href);
+</script></body></html>

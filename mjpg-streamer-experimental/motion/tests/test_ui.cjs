@@ -1,0 +1,79 @@
+/* Exercise UI editing and responses without a camera or external receiver. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+class Element {
+    constructor(type = '') { this.type = type; this.children = []; this.listeners = {}; this.style = {}; this.attributes = {}; this.classList = {toggle() {}, add() {}}; }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+    appendChild(node) { this.children.push(node); return node; }
+    replaceChildren() { this.children = []; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    getBoundingClientRect() { return {left: 0, top: 0, width: 1000, height: 500}; }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+}
+const booleans = ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled'];
+const numbers = ['pixel_threshold', 'min_changed_percent', 'confirm_frames', 'cooldown_seconds', 'sample_fps', 'pre_roll_seconds', 'post_roll_seconds', 'retention_days', 'max_storage_mb'];
+let settings = {enabled: false, visual_alert: true, save_snapshot: false, save_video: false,
+    webhook_enabled: false, webhook_url: '', pixel_threshold: 25, min_changed_percent: 3,
+    confirm_frames: 2, cooldown_seconds: 10, sample_fps: 3, pre_roll_seconds: 2,
+    post_roll_seconds: 5, retention_days: 7, max_storage_mb: 1024, areas: []};
+const elements = {};
+for (const id of [...booleans, ...numbers, 'webhook_url', 'areas-overlay', 'preview', 'preview-wrap',
+    'stream-link', 'clear-areas', 'area-list', 'settings-form', 'message', 'save', 'events',
+    'motion-state', 'camera-size', 'webhook-state']) elements[id] = new Element(booleans.includes(id) ? 'checkbox' : numbers.includes(id) ? 'number' : 'url');
+let interval, saved = null, failSave = false;
+const context = {URL, Date, Math, Number, Object, Boolean, Error,
+    document: {getElementById: id => elements[id], createElement: () => new Element(), createElementNS: () => new Element(), createTextNode: text => ({textContent: text})},
+    window: {location: {href: 'http://[::1]:8081/'}, setInterval: fn => {interval = fn;}, addEventListener() {}},
+    fetch: async (url, options) => {
+        let data;
+        if (url === '/api/settings') {
+            if (options.method) {
+                if (failSave) return {ok: false, json: async () => ({error: 'Invalid webhook URL'})};
+                saved = JSON.parse(options.body); settings = saved;
+            }
+            data = settings;
+        } else if (url === '/api/status') data = {visual_alert: true, triggered_areas: [0], enabled: true,
+            camera_ok: true, motion: true, size: [1920, 1080], sequence: 1, ffmpeg_available: true,
+            webhook_status: 'Delivered', recording_error: ''};
+        else if (url === '/api/events') data = [{timestamp: new Date().toISOString(), areas: [1], snapshot_url: '/events/test/snapshot.jpg', video_url: '/events/test/clip.mp4'}];
+        else throw new Error('Unexpected URL ' + url);
+        return {ok: true, json: async () => data};
+    }};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../motion.js'), 'utf8'), context);
+    await flush();
+    assert.equal(elements.save.disabled, false);
+    assert.equal(elements['stream-link'].href, 'http://[::1]:8080/stream.html');
+    const overlay = elements['areas-overlay'];
+    function rectangle(x1, y1, x2, y2) {
+        const event = (x, y) => ({clientX: x, clientY: y, button: 0, pointerId: 1, preventDefault() {}});
+        overlay.listeners.pointerdown(event(x1, y1));
+        overlay.listeners.pointermove(event(x2, y2));
+        overlay.listeners.pointerup(event(x2, y2));
+    }
+    rectangle(100, 50, 500, 250);
+    rectangle(950, 450, 700, 300); // Reverse drag is normalized too.
+    assert.equal(elements['area-list'].children.length, 2);
+    for (const id of booleans) elements[id].checked = true;
+    elements.webhook_url.value = 'http://127.0.0.1/receiver';
+    await elements['settings-form'].listeners.submit({preventDefault() {}});
+    assert.equal(saved.areas.length, 2);
+    assert.deepEqual(saved.areas[0], {x: .1, y: .1, width: .4, height: .4});
+    assert.equal(saved.save_snapshot, true); assert.equal(saved.save_video, true); assert.equal(saved.webhook_enabled, true);
+    assert.equal(saved.webhook_url, 'http://127.0.0.1/receiver');
+    assert.match(elements.message.textContent, /saved/);
+    const remove = elements['area-list'].children[0].children[1];
+    remove.listeners.click();
+    assert.equal(elements['area-list'].children.length, 1);
+    failSave = true;
+    await elements['settings-form'].listeners.submit({preventDefault() {}});
+    assert.equal(elements.message.textContent, 'Invalid webhook URL');
+    assert.equal(elements.save.disabled, false);
+    elements['clear-areas'].listeners.click();
+    assert.equal(elements['area-list'].children.length, 0);
+    console.log('PASS multi-area drawing, reverse drag, normalized coordinates, independent responses, removal, clearing, and save errors');
+})().catch(error => {console.error(error); process.exitCode = 1;});

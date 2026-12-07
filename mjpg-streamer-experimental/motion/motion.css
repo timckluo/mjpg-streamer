@@ -1,0 +1,28 @@
+:root { font-family: system-ui, sans-serif; color: #233047; background: #f3f5f8; }
+body { margin: 0; }
+main { max-width: 1400px; margin: auto; padding: 24px; }
+header, .row { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
+h1 { margin: 0; } h2 { font-size: 1.25rem; margin-top: 2rem; }
+a { color: #1456a0; }
+p, small { line-height: 1.5; }
+.layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 24px; }
+section, form { min-width: 0; }
+#preview-wrap { position: relative; background: #172033; min-height: 180px; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; }
+#preview { display: block; width: 100%; height: 100%; object-fit: fill; }
+#areas-overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+#areas-overlay rect { fill: #1679c52a; stroke: #57b8ff; stroke-width: 3; vector-effect: non-scaling-stroke; }
+#areas-overlay rect.motion { fill: #df34204d; stroke: #ff4835; }
+#areas-overlay text { fill: white; font-size: 30px; paint-order: stroke; stroke: #172033; stroke-width: 3px; }
+#motion-state { padding: 10px 0; } #motion-state.active { color: #b62518; }
+#area-list { padding-left: 24px; } #area-list li { margin: 8px 0; }
+fieldset { background: white; border: 1px solid #cbd3de; border-radius: 8px; margin: 0 0 16px; padding: 16px; }
+legend { font-weight: 650; }
+label { display: grid; gap: 5px; margin: 0 0 14px; }
+label.check { display: flex; align-items: center; gap: 8px; }
+input:not([type=checkbox]) { width: 100%; box-sizing: border-box; border: 1px solid #a9b5c5; border-radius: 4px; padding: 9px; font: inherit; }
+small { display: block; color: #526278; }
+button { font: inherit; padding: 9px 14px; border: 1px solid #9cacc1; border-radius: 5px; background: white; cursor: pointer; }
+button:disabled { opacity: .5; cursor: wait; } #save { background: #1456a0; color: white; }
+#message { padding: 12px; background: #e3edf8; border-radius: 5px; } #message.error { background: #ffe4df; }
+#events { padding-left: 24px; } #events li { padding: 9px 0; } #events a { margin-right: 12px; }
+@media (max-width: 850px) { .layout { grid-template-columns: 1fr; } main { padding: 14px; } }

@@ -1,0 +1,22 @@
+[Unit]
+Description=MJPG-streamer motion detection and web UI
+After=network.target
+
+[Service]
+Type=simple
+User=timluo
+Group=timluo
+WorkingDirectory=/home/timluo/git/mjpg-streamer/mjpg-streamer-experimental/motion
+ExecStart=/usr/bin/python3 /home/timluo/git/mjpg-streamer/mjpg-streamer-experimental/motion/server.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=140
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/timluo/.local/state/mjpg-motion
+
+[Install]
+WantedBy=multi-user.target

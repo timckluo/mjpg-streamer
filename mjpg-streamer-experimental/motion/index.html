@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Camera motion detection</title>
+  <link rel="stylesheet" href="/motion.css">
+  <script src="/motion.js" defer></script>
+</head>
+<body>
+<main>
+  <header><div><h1>Motion detection</h1><p>Watch selected areas and choose how to respond.</p></div><a id="stream-link" href="#">Full-rate stream &amp; resolution</a></header>
+  <p id="message" role="status" aria-live="polite">Connecting…</p>
+  <div class="layout">
+    <section aria-label="Camera preview">
+      <div id="preview-wrap">
+        <img id="preview" alt="Live camera preview">
+        <svg id="areas-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="Draw detection rectangles over the camera image"></svg>
+      </div>
+      <div class="row"><strong id="motion-state" role="status">Waiting for camera</strong><span id="camera-size"></span></div>
+      <p>Drag across the preview to add an area (up to 12). With no areas, the whole image is monitored. Areas follow resolution changes.</p>
+      <button type="button" id="clear-areas">Clear all areas</button>
+      <ul id="area-list"></ul>
+      <h2>Recent events</h2>
+      <p>Snapshots and clips stay on this server until their retention limit. New clips may take a moment to finish.</p>
+      <ol id="events"><li>No saved events yet.</li></ol>
+    </section>
+    <form id="settings-form">
+      <fieldset><legend>Detection</legend>
+        <label class="check"><input id="enabled" type="checkbox"> Enable motion detection</label>
+        <label>Pixel change threshold <input id="pixel_threshold" type="number" min="1" max="255" required><small>Lower values detect smaller brightness changes.</small></label>
+        <label>Minimum changed pixels (%) <input id="min_changed_percent" type="number" min="0.1" max="100" step="0.1" required></label>
+        <label>Consecutive matching frames <input id="confirm_frames" type="number" min="1" max="10" required></label>
+        <label>Seconds between events <input id="cooldown_seconds" type="number" min="1" max="3600" required></label>
+        <label>Detection &amp; preview frames/second <input id="sample_fps" type="number" min="1" max="10" required></label>
+      </fieldset>
+      <fieldset><legend>Responses</legend>
+        <label class="check"><input id="visual_alert" type="checkbox"> Highlight motion in this UI</label>
+        <label class="check"><input id="save_snapshot" type="checkbox"> Save an event snapshot</label>
+        <label class="check"><input id="save_video" type="checkbox"> Save an MP4 event clip</label>
+        <label>Video seconds before motion <input id="pre_roll_seconds" type="number" min="0" max="5" required></label>
+        <label>Video seconds after trigger <input id="post_roll_seconds" type="number" min="1" max="30" required></label>
+        <small>Clips use the detection frame rate. Changes to resolution or settings finish the current clip.</small>
+      </fieldset>
+      <fieldset><legend>Webhook notification</legend>
+        <label class="check"><input id="webhook_enabled" type="checkbox"> Send a JSON POST for each event</label>
+        <label>Webhook URL <input id="webhook_url" type="url" placeholder="https://your-receiver.example/motion" autocomplete="off"></label>
+        <small>Payload includes the event time, area numbers, and changed-pixel percentages. It contains no images. Use a JSON-compatible receiver.</small>
+        <p id="webhook-state">Not sent</p>
+      </fieldset>
+      <fieldset><legend>Storage limits</legend>
+        <label>Keep recordings for days <input id="retention_days" type="number" min="1" max="365" required></label>
+        <label>Maximum recording storage (MB) <input id="max_storage_mb" type="number" min="10" max="100000" required></label>
+        <small>Oldest completed events are removed first. The budget can briefly be exceeded while clips are being encoded.</small>
+      </fieldset>
+      <button id="save" type="submit" disabled>Save settings &amp; areas</button>
+      <p>Settings are shared by all viewers. Detection continues after this page closes. Select responses and save to enable them.</p>
+    </form>
+  </div>
+</main>
+</body>
+</html>
