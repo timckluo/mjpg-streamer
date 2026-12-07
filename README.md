@@ -1,123 +1,179 @@
-mjpg-streamer
-=============
+# mjpg-streamer
 
-This is a fork of http://sourceforge.net/projects/mjpg-streamer/ with added support for the Raspberry Pi camera via the input_raspicam plugin.
+A fork of [jacksonliam/mjpg-streamer](https://github.com/jacksonliam/mjpg-streamer)
+with live webcam resolution controls, configurable motion detection, and repaired
+RTSP and UDP output plugins. MJPG-streamer copies JPEG frames from input plugins
+to one or more output plugins, keeping camera capture separate from delivery.
 
-mjpg-streamer is a command line application that copies JPEG frames from one
-or more input plugins to multiple output plugins. It can be used to stream
-JPEG files over an IP-based network from a webcam to various types of viewers
-such as Chrome, Firefox, Cambozola, VLC, mplayer, and other software capable
-of receiving MJPG streams.
+**TESTED PLATFORM: Raspberry Pi 5 running Raspberry Pi OS only.**
+The changes in this fork have not been validated on other hardware or operating
+systems. Webcam integration was tested with a **Creative Live! Cam Sync 1080p**.
+Inherited upstream plugins are not a claim of compatibility with Raspberry Pi 5.
 
-It was originally written for embedded devices with very limited resources in
-terms of RAM and CPU. Its predecessor "uvc_streamer" was created because
-Linux-UVC compatible cameras directly produce JPEG-data, allowing fast and
-perfomant M-JPEG streams even from an embedded device running OpenWRT. The
-input module "input_uvc.so" captures such JPG frames from a connected webcam.
-mjpg-streamer now supports a variety of different input devices.
+## Changes in this fork
 
-Security warning
-----------------
+- **1080p default:** `input_uvc` defaults to 1920×1080 MJPEG. An explicit
+  `-r WIDTHxHEIGHT` overrides it; `start-1080p.sh` requests 30 fps.
+- **Live resolution selection:** the Stream and Control pages list the webcam's
+  advertised modes and switch resolution without restarting the HTTP server.
+  The tested webcam exposes 11 modes. Changes affect all viewers; restarting
+  restores the startup resolution.
+- **Configurable motion detection:** a server-side companion continues monitoring
+  when the browser closes. Draw up to 12 detection rectangles, adjust sensitivity,
+  confirmation frames and cooldown, and save shared settings. Normalized areas
+  survive resolution changes.
+- **Independent motion responses:** enable visual alerts, event snapshots, MP4
+  clips with before/after capture, and JSON webhook notifications separately.
+  Recording retention and storage limits are configurable. Detection and
+  recording start **off**; webhook delivery requires a receiver URL.
+- **Working RTSP output:** JPEG over RTP with TCP or UDP transport, multiple
+  clients, reconnects, IPv4/IPv6, and independent plugin instances.
+- **Working UDP snapshot trigger:** filename requests save fresh JPEGs inside a
+  configured directory, with atomic writes and recoverable errors. This is a
+  snapshot trigger, not a continuous UDP video stream.
+- **Safer capture and shutdown:** frame buffers grow for larger resolutions;
+  synchronized UVC/file input cleanup and thread joins prevent multi-output
+  shutdown races.
 
-**WARNING**: mjpg-streamer should not be used on untrusted networks!
-By default, anyone with access to the network that mjpg-streamer is running
-on will be able to access it.
+Motion detection is available from **every sidebar** in the original web UI.
+It detects image changes, not people or objects; lighting changes and camera
+movement can trigger it.
 
-Plugins
--------
+## Build and install on the tested platform
 
-Input plugins:
+Install the compiler, JPEG/GStreamer development libraries, and optional motion
+and recording dependencies. When upgrading an existing installation, stop the
+streamer before replacing its installed binaries or plugins.
 
-* input_file
-* input_http
-* input_opencv ([documentation](mjpg-streamer-experimental/plugins/input_opencv/README.md))
-* input_ptp2
-* input_raspicam ([documentation](mjpg-streamer-experimental/plugins/input_raspicam/README.md))
-* input_uvc ([documentation](mjpg-streamer-experimental/plugins/input_uvc/README.md))
+```sh
+sudo apt-get install build-essential cmake pkg-config libjpeg-dev \
+  libgstrtspserver-1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  python3-numpy python3-pil ffmpeg
 
-Output plugins:
-
-* output_file
-* output_http ([documentation](mjpg-streamer-experimental/plugins/output_http/README.md))
-* ~output_rtsp~ (not functional)
-* ~output_udp~ (not functional)
-* output_viewer ([documentation](mjpg-streamer-experimental/plugins/output_viewer/README.md))
-* output_zmqserver ([documentation](mjpg-streamer-experimental/plugins/output_zmqserver/README.md))
-
-Building & Installation
-=======================
-
-You must have cmake installed. You will also probably want to have a development
-version of libjpeg installed. I used libjpeg8-dev. e.g.
-
-    sudo apt-get install cmake libjpeg8-dev
-
-If you do not have gcc (and g++ for the opencv plugin) you may need to install those.
-
-    sudo apt-get install gcc g++
-
-Simple compilation
-------------------
-
-This will build and install all plugins that can be compiled.
-
-    cd mjpg-streamer-experimental
-    make
-    sudo make install
-    
-By default, everything will be compiled in "release" mode. If you wish to compile
-with debugging symbols enabled, you can do this:
-
-    cd mjpg-streamer-experimental
-    make distclean
-    make CMAKE_BUILD_TYPE=Debug
-    sudo make install
-    
-Advanced compilation (via CMake)
---------------------------------
-
-There are options available to enable/disable plugins, setup options, etc. This
-shows the basic steps to enable the experimental HTTP management feature:
-
-    cd mjpg-streamer-experimental
-    mkdir _build
-    cd _build
-    cmake -DENABLE_HTTP_MANAGEMENT=ON ..
-    make
-    sudo make install
-
-Usage
-=====
-From the mjpeg streamer experimental
-folder:
-```
-export LD_LIBRARY_PATH=.
-./mjpg_streamer -o "output_http.so -w ./www" -i "input_raspicam.so"
+git clone https://github.com/timckluo/mjpg-streamer.git
+cd mjpg-streamer/mjpg-streamer-experimental
+cmake -S . -B _build -DCMAKE_BUILD_TYPE=Release
+cmake --build _build --parallel 2
+sudo cmake --install _build
 ```
 
-See [README.md](mjpg-streamer-experimental/README.md) or the individual plugin's documentation for more details.
+CMake enables plugins whose dependencies are available. RTSP requires the
+GStreamer RTSP-server and app libraries, plus the runtime RTP/JPEG payloader.
+Other optional upstream plugins may need additional libraries.
 
-Discussion / Questions / Help
-=============================
+## Start the camera and web UI
 
-Probably best in this thread
-http://www.raspberrypi.org/phpBB3/viewtopic.php?f=43&t=45178
+From `mjpg-streamer-experimental/`:
 
-Authors
-=======
+```sh
+./start-1080p.sh
+```
 
-mjpg-streamer was originally created by Tom Stöveken, and has received
-improvements from many collaborators since then.
+Open `http://CAMERA-HOST:8080/stream.html` for the stream and resolution selector,
+or `http://CAMERA-HOST:8080/control.htm` for camera controls.
 
+For a different device or startup resolution:
 
-License
-=======
+```sh
+mjpg_streamer -i 'input_uvc.so -d /dev/video0 -r 1280x720 -f 30' \
+  -o 'output_http.so -w ./www -p 8080'
+```
 
-mjpg-streamer is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; version 2 of the License.
+### Motion dashboard
 
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the 
-GNU General Public License for more details.
+Keep the streamer running and start the companion in another terminal:
+
+```sh
+python3 motion/server.py --bind :: --port 8081
+```
+
+Open `http://CAMERA-HOST:8081/`, or choose **Motion detection** in a sidebar.
+Draw areas, configure detection and responses, then click **Save settings & areas**.
+With no areas, the whole image is monitored. Settings and recordings persist in
+`~/.local/state/mjpg-motion/` by default.
+
+The preview and clips use the configurable sampling rate (1–10 fps); the original
+stream remains available at the camera's frame rate. Webhooks send event metadata
+as JSON, without images. Telegram/Discord endpoints that require their own
+payload format need an adapter.
+
+See the [motion guide](mjpg-streamer-experimental/motion/README.md) for all
+settings, storage behavior, webhook format, and the p6 systemd installation example.
+Adjust the example service's user and paths for your machine.
+
+### RTSP and UDP outputs
+
+These are optional outputs selected when launching the streamer. The following
+RTSP example listens on loopback at `rtsp://127.0.0.1:8554/stream`:
+
+```sh
+mjpg_streamer -i 'input_uvc.so -r 1920x1080 -f 30' \
+  -o 'output_rtsp.so -l 127.0.0.1 -p 8554 -m /stream'
+```
+
+Choose a LAN interface with `--listen` when needed. For video over UDP, select
+UDP transport in your RTSP player. The separate `output_udp` plugin instead
+receives snapshot filename requests:
+
+```sh
+mkdir -p /tmp/camera-events
+mjpg_streamer -i 'input_uvc.so -r 1920x1080' \
+  -o 'output_udp.so -l 127.0.0.1 -p 9000 -f /tmp/camera-events'
+```
+
+Run only one process capturing a given camera. Add multiple `-o` arguments to
+one launch to combine HTTP, RTSP, or UDP snapshot output.
+
+## Plugin guides
+
+| Plugin/component | Documentation |
+| --- | --- |
+| UVC webcam input | [input_uvc](mjpg-streamer-experimental/plugins/input_uvc/README.md) |
+| HTTP output | [output_http](mjpg-streamer-experimental/plugins/output_http/README.md) |
+| RTSP/RTP JPEG output — repaired | [output_rtsp](mjpg-streamer-experimental/plugins/output_rtsp/README.md) |
+| UDP-triggered snapshots — repaired | [output_udp](mjpg-streamer-experimental/plugins/output_udp/README.md) |
+| Motion detection and recording | [motion](mjpg-streamer-experimental/motion/README.md) |
+| OpenCV input | [input_opencv](mjpg-streamer-experimental/plugins/input_opencv/README.md) |
+| Legacy Raspberry Pi camera input | [input_raspicam](mjpg-streamer-experimental/plugins/input_raspicam/README.md) |
+| SDL viewer output | [output_viewer](mjpg-streamer-experimental/plugins/output_viewer/README.md) |
+| ZeroMQ output | [output_zmqserver](mjpg-streamer-experimental/plugins/output_zmqserver/README.md) |
+
+Additional upstream plugins include `input_file`, `input_http`, `input_ptp2`, and
+`output_file`. See the [component README](mjpg-streamer-experimental/README.md)
+for plugin usage and source layout.
+
+## Validation
+
+From `mjpg-streamer-experimental/`, after building the plugins:
+
+```sh
+MJPG_BUILD_DIR="$PWD/_build" python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s motion/tests -v
+node --check www/resolution.js
+node --check motion/motion.js
+node motion/tests/test_ui.cjs
+```
+
+Tests require Python Pillow, NumPy, FFmpeg/ffprobe, and Node.js for JavaScript
+checks. Network tests use synthetic images and loopback listeners. Validation on
+Raspberry Pi 5/Raspberry Pi OS included real RTSP decoding, IPv6, concurrent
+outputs, reconnects, 1080p frames, shutdown, and sanitizer checks. Live webcam
+checks also verified TCP/UDP RTSP playback and 640×480/1920×1080 switching.
+**No other hardware or operating system has been validated for these changes.**
+
+## Network access
+
+Use a trusted LAN. The HTTP and motion interfaces provide access to the camera,
+settings, and saved recordings; the motion service listens on IPv4/IPv6 by default.
+The repaired RTSP and UDP plugins default to loopback and do not add authentication.
+Use authenticated HTTPS or a suitable protected gateway for untrusted access.
+
+## Authors and license
+
+Originally created by Tom Stöveken, with contributions from many collaborators.
+This fork builds on jacksonliam's fork of the original
+[SourceForge project](https://sourceforge.net/projects/mjpg-streamer/).
+
+Distributed under the **GNU General Public License, version 2**, without warranty.
+See [LICENSE](mjpg-streamer-experimental/LICENSE).
