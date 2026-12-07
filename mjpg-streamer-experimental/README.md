@@ -39,3 +39,31 @@ Output plugins:
 * ~output_udp~ (not functional)
 * output_viewer ([documentation](plugins/output_viewer/README.md))
 
+
+Local webcam default
+====================
+
+On p6, input_uvc defaults to 1920x1080 MJPEG for the Creative Live! Cam Sync 1080p.
+Explicit `-r WIDTHxHEIGHT` options still override the default. Use `./start-1080p.sh`
+from this directory to start the stream at 30 fps with the bundled web interface.
+
+Rebuild with `make` and install with `sudo make install` after source updates.
+
+### Live resolution selection
+
+Open `http://p6:8080/stream.html` or `control.htm` and choose **Resolution**.
+The selector lists the webcam's supported modes and applies changes immediately
+to all viewers, without restarting the HTTP server. Other open selectors refresh
+every five seconds. Changes are temporary; `start-1080p.sh` restores 1920x1080
+on restart. A brief pause while the camera switches modes is normal.
+
+After source changes, rebuild and install both plugins:
+
+```sh
+cmake --build _build --target input_uvc output_http -- -j2
+sudo install -m 755 _build/plugins/input_uvc/input_uvc.so /usr/local/lib/mjpg-streamer/
+sudo install -m 755 _build/plugins/output_http/output_http.so /usr/local/lib/mjpg-streamer/
+```
+
+Stop the streamer before replacing loaded plugins, then run `./start-1080p.sh`.
+The HTTP command endpoint must remain enabled for live controls.

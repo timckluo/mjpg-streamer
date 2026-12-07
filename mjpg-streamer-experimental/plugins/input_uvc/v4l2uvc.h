@@ -142,6 +142,11 @@ typedef struct {
     globals *pglobal;
     pthread_t threadID;
     pthread_mutex_t controls_mutex;
+    pthread_cond_t resolution_changed;
+    int requested_resolution;
+    int resolution_result;
+    int camera_ready;
+    size_t frame_buffer_size;
     struct vdIn *videoIn;
     context_settings *init_settings;
 } context;

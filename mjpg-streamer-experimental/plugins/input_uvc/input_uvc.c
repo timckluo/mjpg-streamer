@@ -38,6 +38,7 @@
 #include <getopt.h>
 #include <pthread.h>
 #include <syslog.h>
+#include <time.h>
 
 #include <linux/types.h>          /* for videodev2.h */
 #include <linux/videodev2.h>
@@ -138,7 +139,8 @@ Return Value: 0 if everything is fine
 int input_init(input_parameter *param, int id)
 {
     char *dev = "/dev/video0", *s;
-    int width = 640, height = 480, fps = -1, format = V4L2_PIX_FMT_MJPEG, i;
+    /* Local Creative Live! Cam Sync 1080p default; -r still overrides it. */
+    int width = 1920, height = 1080, fps = -1, format = V4L2_PIX_FMT_MJPEG, i;
     v4l2_std_id tvnorm = V4L2_STD_UNKNOWN;
     context *pctx;
     context_settings *settings;
@@ -159,6 +161,11 @@ int input_init(input_parameter *param, int id)
         exit(EXIT_FAILURE);
     }
 
+    if (pthread_cond_init(&pctx->resolution_changed, NULL) != 0) {
+        IPRINT("could not initialize resolution condition\n");
+        exit(EXIT_FAILURE);
+    }
+    pctx->requested_resolution = -1;
     param->argv[0] = INPUT_PLUGIN_NAME;
 
     /* show all parameters for DBG purposes */
@@ -496,7 +503,8 @@ int input_run(int id)
     input * in = &pglobal->in[id];
     context *pctx = (context*)in->context;
     
-    in->buf = malloc(pctx->videoIn->framesizeIn);
+    pctx->frame_buffer_size = pctx->videoIn->framesizeIn;
+    in->buf = malloc(pctx->frame_buffer_size);
     if(in->buf == NULL) {
         fprintf(stderr, "could not allocate memory\n");
         exit(EXIT_FAILURE);
@@ -578,6 +586,53 @@ Description.: this thread worker grabs a frame and copies it to the global buffe
 Input Value.: unused
 Return Value: unused, always NULL
 ******************************************************************************/
+/* Apply requests in the capture thread, between frames, never during uvcGrab. */
+static int apply_resolution(input *in)
+{
+    context *ctx = (context*)in->context;
+    int failed = 0, cancel_state;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+    pthread_mutex_lock(&ctx->controls_mutex);
+    if (ctx->requested_resolution >= 0) {
+        input_format *fmt = &in->in_formats[in->currentFormat];
+        int index = ctx->requested_resolution;
+        input_resolution mode = fmt->supportedResolutions[index];
+        /* Keep the old frame valid for HTTP readers; grow but never shrink. */
+        size_t needed = (size_t)mode.width * (mode.height + 8) * 3;
+        int result = -1;
+        pthread_mutex_lock(&in->db);
+        if (needed > ctx->frame_buffer_size) {
+            unsigned char *buffer = realloc(in->buf, needed);
+            if (buffer != NULL) {
+                in->buf = buffer;
+                ctx->frame_buffer_size = needed;
+            }
+        }
+        int enough = needed <= ctx->frame_buffer_size;
+        pthread_mutex_unlock(&in->db);
+        if (enough) {
+            result = setResolution(ctx->videoIn, mode.width, mode.height);
+            if (result == 0) {
+                fmt->currentResolution = -1;
+                for (int i = 0; i < fmt->resolutionCount; ++i) {
+                    if (fmt->supportedResolutions[i].width == ctx->videoIn->width &&
+                        fmt->supportedResolutions[i].height == ctx->videoIn->height)
+                        fmt->currentResolution = i;
+                }
+                result = fmt->currentResolution == index ? 0 : -1;
+            } else {
+                failed = 1;
+            }
+        }
+        ctx->resolution_result = result;
+        ctx->requested_resolution = -1;
+        pthread_cond_broadcast(&ctx->resolution_changed);
+    }
+    pthread_mutex_unlock(&ctx->controls_mutex);
+    pthread_setcancelstate(cancel_state, NULL);
+    return failed ? -1 : 0;
+}
+
 void *cam_thread(void *arg)
 {
     input * in = (input*)arg;
@@ -673,7 +728,12 @@ void *cam_thread(void *arg)
         goto endloop;
     }
 
+    pthread_mutex_lock(&pcontext->controls_mutex);
+    pcontext->camera_ready = 1;
+    pthread_mutex_unlock(&pcontext->controls_mutex);
     while(!pglobal->stop) {
+        if (apply_resolution(in) < 0)
+            goto endloop;
         while(pcontext->videoIn->streamingState == STREAMING_PAUSED) {
             usleep(1); // maybe not the best way so FIXME
         }
@@ -844,6 +904,12 @@ void cam_cleanup(void *arg)
     input * in = (input*)arg;
     context *pctx = (context*)in->context;
     
+    pthread_mutex_lock(&pctx->controls_mutex);
+    pctx->camera_ready = 0;
+    pctx->requested_resolution = -1;
+    pctx->resolution_result = -1;
+    pthread_cond_broadcast(&pctx->resolution_changed);
+    pthread_mutex_unlock(&pctx->controls_mutex);
     IPRINT("cleaning up resources allocated by input thread\n");
 
     if (pctx->videoIn != NULL) {
@@ -889,7 +955,9 @@ int input_cmd(int plugin_number, unsigned int control_id, unsigned int group, in
             return -1;
         } break;
     case IN_CMD_V4L2: {
-            ret = v4l2SetControl(pctx->videoIn, control_id, value, plugin_number, pglobal);
+            pthread_mutex_lock(&pctx->controls_mutex);
+            ret = pctx->videoIn ? v4l2SetControl(pctx->videoIn, control_id, value, plugin_number, pglobal) : -1;
+            pthread_mutex_unlock(&pctx->controls_mutex);
             if(ret == 0) {
                 in->in_parameters[i].value = value;
             } else {
@@ -898,17 +966,33 @@ int input_cmd(int plugin_number, unsigned int control_id, unsigned int group, in
             return ret;
         } break;
     case IN_CMD_RESOLUTION: {
-        // the value points to the current formats nth resolution
-        if(value > (in->in_formats[in->currentFormat].resolutionCount - 1)) {
-            DBG("The value is out of range");
+        if (in->currentFormat < 0 || in->currentFormat >= in->formatCount ||
+            value < 0 || value >= in->in_formats[in->currentFormat].resolutionCount)
+            return -1;
+        pthread_mutex_lock(&pctx->controls_mutex);
+        if (!pctx->camera_ready || pctx->requested_resolution >= 0) {
+            pthread_mutex_unlock(&pctx->controls_mutex);
             return -1;
         }
-        int height = in->in_formats[in->currentFormat].supportedResolutions[value].height;
-        int width = in->in_formats[in->currentFormat].supportedResolutions[value].width;
-        ret = setResolution(pctx->videoIn, width, height);
-        if(ret == 0) {
-            in->in_formats[in->currentFormat].currentResolution = value;
+        if (value == in->in_formats[in->currentFormat].currentResolution) {
+            pthread_mutex_unlock(&pctx->controls_mutex);
+            return 0;
         }
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 15;
+        pctx->requested_resolution = value;
+        pctx->resolution_result = -1;
+        while (pctx->requested_resolution >= 0) {
+            int status = pthread_cond_timedwait(&pctx->resolution_changed,
+                                               &pctx->controls_mutex, &deadline);
+            if (status != 0 && pctx->requested_resolution >= 0) {
+                pctx->requested_resolution = -1;
+                break;
+            }
+        }
+        ret = pctx->resolution_result;
+        pthread_mutex_unlock(&pctx->controls_mutex);
         return ret;
     } break;
     case IN_CMD_JPEG_QUALITY:

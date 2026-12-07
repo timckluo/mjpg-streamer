@@ -145,6 +145,7 @@ int init_videoIn(struct vdIn *vd, char *device, int width,
              currentFormat.fmt.pix.height);
     }
 
+    pglobal->in[id].currentFormat = -1;
     pglobal->in[id].in_formats = NULL;
     for(pglobal->in[id].formatCount = 0; 1; pglobal->in[id].formatCount++) {
         struct v4l2_fmtdesc fmtdesc;
@@ -168,7 +169,7 @@ int init_videoIn(struct vdIn *vd, char *device, int width,
 
         memcpy(&pglobal->in[id].in_formats[pglobal->in[id].formatCount], &fmtdesc, sizeof(struct v4l2_fmtdesc));
 
-        if(fmtdesc.pixelformat == format)
+        if(fmtdesc.pixelformat == vd->formatIn)
             pglobal->in[id].currentFormat = pglobal->in[id].formatCount;
 
         DBG("Supported format: %s\n", fmtdesc.description);
@@ -200,7 +201,9 @@ int init_videoIn(struct vdIn *vd, char *device, int width,
 
                 pglobal->in[id].in_formats[pglobal->in[id].formatCount].supportedResolutions[j-1].width = fsenum.discrete.width;
                 pglobal->in[id].in_formats[pglobal->in[id].formatCount].supportedResolutions[j-1].height = fsenum.discrete.height;
-                if(format == fmtdesc.pixelformat) {
+                if(vd->formatIn == fmtdesc.pixelformat &&
+                   vd->width == fsenum.discrete.width &&
+                   vd->height == fsenum.discrete.height) {
                     pglobal->in[id].in_formats[pglobal->in[id].formatCount].currentResolution = (j - 1);
                     DBG("\tSupported size with the current format: %dx%d\n", fsenum.discrete.width, fsenum.discrete.height);
                 } else {

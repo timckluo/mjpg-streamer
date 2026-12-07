@@ -46,7 +46,7 @@ struct _input_format {
     struct v4l2_fmtdesc format;
     input_resolution *supportedResolutions;
     int resolutionCount;
-    char currentResolution;
+    signed char currentResolution;
 };
 
 /* structure to store variables/functions for input plugin */
