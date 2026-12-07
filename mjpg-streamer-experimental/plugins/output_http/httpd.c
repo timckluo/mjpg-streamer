@@ -36,6 +36,7 @@
 #include <netdb.h>
 #include <errno.h>
 #include <limits.h>
+#include <time.h>
 
 #include <linux/version.h>
 #include <linux/types.h>          /* for videodev2.h */
@@ -399,6 +400,18 @@ Description.: Send a complete HTTP response and a single JPG-frame.
 Input Value.: fildescriptor fd to send the answer to
 Return Value: -
 ******************************************************************************/
+/* Called with the input mutex held; never wait forever after capture stops. */
+static int wait_for_frame(input *in)
+{
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 2;
+    if (pglobal->stop)
+        return -1;
+    int status = pthread_cond_timedwait(&in->db_update, &in->db, &deadline);
+    return status == 0 && !pglobal->stop && in->size > 0 && in->buf ? 0 : -1;
+}
+
 void send_snapshot(cfd *context_fd, int input_number)
 {
     unsigned char *frame = NULL;
@@ -408,7 +421,11 @@ void send_snapshot(cfd *context_fd, int input_number)
 
     /* wait for a fresh frame */
     pthread_mutex_lock(&pglobal->in[input_number].db);
-    pthread_cond_wait(&pglobal->in[input_number].db_update, &pglobal->in[input_number].db);
+    if (wait_for_frame(&pglobal->in[input_number]) != 0) {
+        pthread_mutex_unlock(&pglobal->in[input_number].db);
+        send_error(context_fd->fd, 503, "Camera frame unavailable");
+        return;
+    }
 
     /* read buffer */
     frame_size = pglobal->in[input_number].size;
@@ -481,7 +498,10 @@ void send_stream(cfd *context_fd, int input_number)
 
         /* wait for fresh frames */
         pthread_mutex_lock(&pglobal->in[input_number].db);
-        pthread_cond_wait(&pglobal->in[input_number].db_update, &pglobal->in[input_number].db);
+        if (wait_for_frame(&pglobal->in[input_number]) != 0) {
+            pthread_mutex_unlock(&pglobal->in[input_number].db);
+            break;
+        }
 
         /* read buffer */
         frame_size = pglobal->in[input_number].size;
@@ -584,7 +604,10 @@ void send_stream_wxp(cfd *context_fd, int input_number)
 
         /* wait for fresh frames */
         pthread_mutex_lock(&pglobal->in[input_number].db);
-        pthread_cond_wait(&pglobal->in[input_number].db_update, &pglobal->in[input_number].db);
+        if (wait_for_frame(&pglobal->in[input_number]) != 0) {
+            pthread_mutex_unlock(&pglobal->in[input_number].db);
+            break;
+        }
 
         /* read buffer */
         frame_size = pglobal->in[input_number].size;
@@ -655,6 +678,9 @@ void send_error(int fd, int which, char *message)
                 "\r\n" \
                 "404: Not Found!\r\n" \
                 "%s", message);
+    } else if(which == 503) {
+        sprintf(buffer, "HTTP/1.0 503 Service Unavailable\r\n"
+                "Content-type: text/plain\r\n" STD_HEADER "\r\n%s", message);
     } else if(which == 500) {
         sprintf(buffer, "HTTP/1.0 500 Internal Server Error\r\n" \
                 "Content-type: text/plain\r\n" \
@@ -1154,6 +1180,19 @@ void *client_thread(void *arg)
             close(lcfd.fd);
             return NULL;
         }
+    } else if((strstr(buffer, "GET /stats") != NULL) && (strstr(buffer, ".json") != NULL)) {
+        req.type = A_STATS_JSON;
+        /* Parse this endpoint strictly; the legacy suffix parser reads one digit. */
+        char *suffix = strstr(buffer, "GET /stats") + strlen("GET /stats");
+        if (*suffix == '_') {
+            char *end;
+            errno = 0;
+            long index = strtol(suffix + 1, &end, 10);
+            input_number = errno || end == suffix + 1 || index < 0 ||
+                           index >= pglobal->incnt || strncmp(end, ".json ", 6) ? -1 : (int)index;
+        } else if (strncmp(suffix, ".json ", 6)) {
+            input_number = -1;
+        }
     } else if((strstr(buffer, "GET /input") != NULL) && (strstr(buffer, ".json") != NULL)) {
         req.type = A_INPUT_JSON;
         query_suffixed = 255;
@@ -1346,6 +1385,9 @@ void *client_thread(void *arg)
     case A_OUTPUT_JSON:
         DBG("Request for the Output plugin descriptor JSON file\n");
         send_output_JSON(lcfd.fd, input_number);
+        break;
+    case A_STATS_JSON:
+        send_stats_JSON(lcfd.fd, input_number);
         break;
     case A_PROGRAM_JSON:
         DBG("Request for the program descriptor JSON file\n");
@@ -1613,6 +1655,54 @@ Description.: Send a JSON file which is contains information about the input plu
 Input Value.: fildescriptor fd to send the answer to
 Return Value: -
 ******************************************************************************/
+/* Sample fresh input timestamps without downloading or decoding image data. */
+void send_stats_JSON(int fd, int input_number)
+{
+    if (input_number < 0 || input_number >= pglobal->incnt) {
+        send_error(fd, 404, "Invalid input plugin number");
+        return;
+    }
+    input *in = &pglobal->in[input_number];
+    struct timespec deadline;
+    double first = 0, last = 0;
+    unsigned int samples = 0;
+    int cancel_state;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 2;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+    pthread_mutex_lock(&in->db);
+    while (!pglobal->stop && samples < 8) {
+        int status = pthread_cond_timedwait(&in->db_update, &in->db, &deadline);
+        if (status != 0 || pglobal->stop || in->size <= 0 || !in->buf)
+            break;
+        double stamp = (double)in->timestamp.tv_sec * 1000000.0 + in->timestamp.tv_usec;
+        if (stamp <= last)
+            continue;
+        if (!samples) first = stamp;
+        last = stamp;
+        samples++;
+    }
+    pthread_mutex_unlock(&in->db);
+    pthread_setcancelstate(cancel_state, NULL);
+    char body[128], buffer[1024];
+    if (samples >= 2 && last > first) {
+        double fps = (samples - 1) * 1000000.0 / (last - first);
+        snprintf(body, sizeof(body), "{\"fps\":%.2f,\"samples\":%u}\n", fps, samples);
+    } else {
+        snprintf(body, sizeof(body), "{\"fps\":null,\"samples\":%u}\n", samples);
+    }
+    snprintf(buffer, sizeof(buffer), "HTTP/1.0 200 OK\r\n"
+             "Content-Type: application/json\r\n"
+             "Content-Length: %zu\r\n" STD_HEADER "\r\n%s", strlen(body), body);
+    size_t offset = 0, length = strlen(buffer);
+    while (offset < length) {
+        ssize_t written = write(fd, buffer + offset, length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        offset += written;
+    }
+}
+
 void send_input_JSON(int fd, int input_number)
 {
     char buffer[BUFFER_SIZE*16] = {0}; // FIXME do reallocation if the buffer size is small

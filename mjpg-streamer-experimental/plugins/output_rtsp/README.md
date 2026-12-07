@@ -45,7 +45,7 @@ Implementation reference: [GStreamer RTSP server media factory](https://gstreame
 ## Regression tests
 
 From `mjpg-streamer-experimental`, build `mjpg_streamer`, `input_file`,
-`output_rtsp`, and `output_udp`, then run:
+`output_rtsp`, `output_udp`, and `output_http`, then run:
 
 ```sh
 MJPG_BUILD_DIR="$PWD/_build" python3 -m unittest discover -s tests -v

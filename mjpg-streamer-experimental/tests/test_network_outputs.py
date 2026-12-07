@@ -1,5 +1,6 @@
 """Real RTSP decoder/UDP socket tests using synthetic JPEGs, never the camera."""
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 import signal
@@ -8,6 +9,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
 from PIL import Image
 
@@ -193,6 +196,36 @@ class NetworkOutputs(unittest.TestCase):
             self.assertIn(b'200 OK', client.recv(8192))
             process.send_signal(signal.SIGINT)
             self.assertEqual(process.wait(timeout=8), 0, self.log_text(log))
+
+    def test_http_live_fps_stats_and_stalled_input(self):
+        port = free_port()
+        process, log = self.launch([('output_http', f'-p {port} -l 127.0.0.1')])
+        self.wait_tcp(process, log, port)
+        opener = build_opener(ProxyHandler({}))
+        base = f'http://127.0.0.1:{port}'
+        with opener.open(base + '/stats_0.json', timeout=4) as response:
+            self.assertEqual(response.headers['Content-Type'], 'application/json')
+            stats = json.load(response)
+        self.assertEqual(stats['samples'], 8)
+        self.assertGreater(stats['fps'], 15)
+        self.assertLess(stats['fps'], 60)
+        for invalid in ['99', '-1']:
+            with self.assertRaises(HTTPError) as error:
+                opener.open(base + '/stats_' + invalid + '.json', timeout=4)
+            self.assertEqual(error.exception.code, 404)
+        (self.frames / 'frame.jpg').unlink()
+        time.sleep(.15)
+        started = time.monotonic()
+        with opener.open(base + '/stats_0.json', timeout=4) as response:
+            self.assertIsNone(json.load(response)['fps'])
+        self.assertLess(time.monotonic() - started, 3)
+        with self.assertRaises(HTTPError) as error:
+            opener.open(base + '/?action=snapshot', timeout=4)
+        self.assertEqual(error.exception.code, 503)
+        started = time.monotonic()
+        with opener.open(base + '/?action=stream', timeout=4) as response:
+            self.assertNotIn(b'\xff\xd8', response.read())
+        self.assertLess(time.monotonic() - started, 3)
 
     def test_rtsp_ipv6(self):
         port = free_port(family=socket.AF_INET6)

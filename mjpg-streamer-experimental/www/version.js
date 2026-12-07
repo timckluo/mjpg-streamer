@@ -18,6 +18,30 @@
             panel.appendChild(document.createTextNode('Tested: Raspberry Pi 5 / Raspberry Pi OS'));
         }
     }
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
-    else render();
+    function start() {
+        render();
+        var panels = document.querySelectorAll('[data-camera-fps]');
+        var busy = false;
+        function show(text) {
+            for (var i = 0; i < panels.length; i++) panels[i].textContent = text;
+        }
+        function update() {
+            if (busy || document.hidden || !panels.length) return;
+            if (typeof fetch !== 'function') { show('Camera FPS unavailable'); return; }
+            busy = true;
+            fetch('stats_0.json', {cache: 'no-store'}).then(function (response) {
+                if (!response.ok) throw new Error('FPS unavailable');
+                return response.json();
+            }).then(function (stats) {
+                show(typeof stats.fps === 'number' && isFinite(stats.fps) && stats.fps > 0
+                    ? 'Camera: ' + stats.fps.toFixed(1) + ' fps' : 'Camera FPS unavailable');
+            }).catch(function () {
+                show('Camera FPS unavailable');
+            }).then(function () { busy = false; });
+        }
+        update();
+        window.setInterval(update, 3000);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
 }());

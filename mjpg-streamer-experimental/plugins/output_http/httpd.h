@@ -94,6 +94,7 @@ typedef enum {
     A_INPUT_JSON,
     A_OUTPUT_JSON,
     A_PROGRAM_JSON,
+    A_STATS_JSON,
     #ifdef MANAGMENT
     A_CLIENTS_JSON
     #endif
@@ -176,6 +177,7 @@ void send_error(int fd, int which, char *message);
 void send_output_JSON(int fd, int plugin_number);
 void send_input_JSON(int fd, int plugin_number);
 void send_program_JSON(int fd);
+void send_stats_JSON(int fd, int input_number);
 void check_JSON_string(char *source, char *destination);
 
 #ifdef MANAGMENT

@@ -17,7 +17,8 @@ Inherited upstream plugins are not a claim of compatibility with Raspberry Pi 5.
 - **Live resolution selection:** the Stream and Control pages list the webcam's
   advertised modes and switch resolution without restarting the HTTP server.
   The tested webcam exposes 11 modes. Changes affect all viewers; restarting
-  restores the startup resolution.
+  restores the startup resolution. All six sidebars also show live camera FPS
+  below Version info.
 - **Configurable motion detection:** a server-side companion continues monitoring
   when the browser closes. Draw up to 12 detection rectangles, adjust sensitivity,
   confirmation frames and cooldown, and save shared settings. Normalized areas
@@ -150,6 +151,8 @@ From `mjpg-streamer-experimental/`, after building the plugins:
 ```sh
 MJPG_BUILD_DIR="$PWD/_build" python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s motion/tests -v
+node --check www/version.js
+node tests/test_version_ui.cjs
 node --check www/resolution.js
 node --check motion/motion.js
 node motion/tests/test_ui.cjs

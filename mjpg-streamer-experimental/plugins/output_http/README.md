@@ -65,3 +65,16 @@ cam_1.jpg.
     # mkdir _build
     # cd _build && cmake -DWXP_COMPAT=ON ..
     # make
+
+Live FPS information
+--------------------
+
+`GET /stats_0.json` returns observed input frame rate, for example
+`{"fps":30.0,"samples":8}`. The suffix selects the input plugin. Sampling waits
+for up to eight fresh timestamps, with a two-second limit, and transfers no
+camera image data. Inputs without fresh timestamps return `"fps":null`.
+This reports observed frame updates rather than the configured frame rate.
+
+The shared sidebar script polls this endpoint every three seconds and displays
+the camera FPS below Version info on all six sidebar pages. The Javascript
+page also retains its original detailed snapshot-delivery timing readout.
