@@ -147,7 +147,8 @@ motion events. These live on-screen clocks are web UI overlays.
 
 Use **Play clip** in Recordings & events for the recorded player. Its **Show recorded
 date & time** toggle follows each frame's stored capture time, including the
-pre-roll. New clips include a small `timeline.json` sidecar for this purpose;
+pre-roll. Timestamps use a video text track so they also appear in video-only
+fullscreen playback. New clips include a small `timeline.json` sidecar for this purpose;
 keep it with the recording. **Download MP4** provides the video file, including
 embedded text when that option was enabled during capture. Embedded text is
 permanent; the player's extra overlay can be toggled independently.
@@ -206,6 +207,7 @@ python3 -m unittest discover -s motion/tests -v
 node --check www/version.js
 node tests/test_version_ui.cjs
 node tests/test_time_ui.cjs
+node tests/test_playback_fullscreen.cjs
 node --check www/resolution.js
 node --check motion/motion.js
 node motion/tests/test_ui.cjs

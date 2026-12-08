@@ -112,6 +112,8 @@ Every new MP4 has a `timeline.json` containing its input frame rate and each
 frame's UTC Unix time and camera-local label, including pre-roll frames. The
 **Play clip** page maps video position to those frames. The optional overlay
 stays tied to the recorded time while paused, seeking, or changing speed.
+The timestamp is attached to the video as timed text, so the native fullscreen
+player includes it. Browsers without timed-text support use the inline overlay.
 Video byte-range responses support seeking without downloading the whole clip.
 
 The player's **Show recorded date & time** and time-zone preferences are saved
@@ -148,6 +150,7 @@ python3 -m unittest discover -s tests -v
 node --check motion.js
 node tests/test_ui.cjs
 node ../tests/test_time_ui.cjs
+node ../tests/test_playback_fullscreen.cjs
 ```
 
 Tests use synthetic frames and a loopback receiver, checking area exclusion,

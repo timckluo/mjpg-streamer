@@ -33,3 +33,6 @@ select { font: inherit; padding: 8px; }
 .playback-frame { position: relative; max-width: 1000px; background: #172033; }
 .playback-frame video { display: block; width: 100%; }
 .playback-options { margin: 16px 0; }
+
+/* Native timed text remains part of video-only fullscreen playback. */
+.playback-frame video::cue { font-family: monospace; color: white; background-color: rgba(0,0,0,.75); }
