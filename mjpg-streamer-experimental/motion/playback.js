@@ -22,7 +22,10 @@
         timestampTrack.addCue(cue);
     }
     function clearCues() {
-        if (timestampTrack) while (timestampTrack.cues.length) timestampTrack.removeCue(timestampTrack.cues[0]);
+        if (!timestampTrack) return;
+        // Native caption controls may disable the track, making cues null.
+        timestampTrack.mode = 'hidden';
+        while (timestampTrack.cues && timestampTrack.cues.length) timestampTrack.removeCue(timestampTrack.cues[0]);
     }
     function buildCues() {
         if (!timestampTrack) return;

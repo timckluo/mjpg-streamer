@@ -17,7 +17,8 @@ async function player(timeline) {
     const elements = {};
     for (const id of ['recorded-video', 'show-recorded-time', 'playback-zone', 'playback-time', 'download-video', 'playback-status', 'timestamp-note']) elements[id] = new Element();
     const video = elements['recorded-video'];
-    const track = {cues: [], addCue(cue) { this.cues.push(cue); }, removeCue(cue) { this.cues.splice(this.cues.indexOf(cue), 1); }};
+    const cues = [];
+    const track = {get cues() { return this.mode === 'disabled' ? null : cues; }, addCue(cue) { cues.push(cue); }, removeCue(cue) { cues.splice(cues.indexOf(cue), 1); }};
     video.addTextTrack = (kind, label) => { assert.equal(kind, 'captions'); assert.equal(label, 'Recorded date & time'); return track; };
     vm.runInNewContext(script, {
         CameraTime, URLSearchParams, Date, Math,
@@ -49,7 +50,9 @@ async function player(timeline) {
     // The cues belong to the video itself, so video-only fullscreen includes them.
     video.currentTime = .5; video.listeners.seeked();
     assert.equal(track.cues.find(cue => cue.startTime <= video.currentTime && cue.endTime > video.currentTime).text, 'local five');
+    track.mode = 'disabled'; // Native fullscreen caption menu can select Off.
     zone.value = 'UTC'; zone.listeners.change();
+    assert.equal(track.mode, 'showing');
     assert.equal(track.cues[1].text, '2026-12-08 00:00:05 UTC');
     video.duration = 4; video.listeners.durationchange();
     assert.equal(track.cues.at(-1).endTime, 4);
