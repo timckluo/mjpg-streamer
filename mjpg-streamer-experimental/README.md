@@ -87,3 +87,19 @@ New MP4 clips store per-frame capture times for the optional **Play clip** clock
 a separate checkbox permanently embeds time in new snapshots and clips.
 See the [project README](../README.md#datetime-during-live-viewing-and-playback)
 and [motion guide](motion/README.md#optional-capture-timestamps) for details.
+
+## Continuous recording and service installation
+
+The motion dashboard now supports independent full-stream continuous recording,
+rolling MP4 segments, Start/Stop controls, archive pagination and filters. Install
+`python3-av` for this option. The recording directory is configurable; leave it
+blank for `~/.local/state/mjpg-motion/events` under the companion service user.
+See the [motion guide](motion/README.md#continuous-recording-and-storage).
+
+After building and installing, run `sudo ./scripts/install-service.sh _build`
+to install the web assets and prefix-correct systemd template and create its
+service account. Stop any manual camera process, then run
+`sudo systemctl enable --now mjpg_streamer@video0.service`. The default installed
+webroot is `/usr/local/share/mjpg-streamer/www`; CMake generates matching paths
+for other prefixes. The old `/usr/share/mjpg_streamer/www` path is not required.
+**These changes have only been tested on Raspberry Pi 5 with Raspberry Pi OS.**

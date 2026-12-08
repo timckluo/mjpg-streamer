@@ -99,7 +99,12 @@ install(TARGETS mjpg_streamer DESTINATION bin)
 # www directory
 #
 
-install(DIRECTORY www DESTINATION share/mjpg-streamer)
+install(DIRECTORY www DESTINATION share/mjpg-streamer COMPONENT web)
+
+# Generate paths from the same prefix used for the executable and web assets.
+configure_file(mjpg_streamer@.service.in mjpg_streamer@.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mjpg_streamer@.service
+        DESTINATION lib/systemd/system COMPONENT service)
 
 
 #

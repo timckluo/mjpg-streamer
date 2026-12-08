@@ -13,6 +13,9 @@ assert.equal(time.frameAt(timeline, .5).unix, base/1000 + 5);
 assert.equal(time.frameAt(timeline, 99).unix, base/1000 + 7);
 assert.equal(time.frameAt(timeline, -1).unix, base/1000);
 assert.equal(time.frameAt(null, 10), null);
+const variable = {fps:30, frames:[{offset:0,unix:1},{offset:.1,unix:2},{offset:.37,unix:3}]};
+assert.equal(time.frameAt(variable,.11).unix,2);
+assert.equal(time.frameAt(variable,.5).unix,3);
 class Element {
     constructor() {this.children=[];this.listeners={};this.style={};this.hidden=false;this.checked=false;this.value='local';this.currentTime=0;}
     appendChild(child) {this.children.push(child);return child;}

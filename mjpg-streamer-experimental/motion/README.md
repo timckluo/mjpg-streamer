@@ -9,7 +9,7 @@ camera device itself, so streaming and live resolution controls keep working.
 ## Run
 
 Requires Python 3.10+, NumPy, Pillow, and `ffmpeg` with libx264 for MP4 clips.
-On Debian/Raspberry Pi OS: `sudo apt install python3-numpy python3-pil ffmpeg`.
+On Debian/Raspberry Pi OS: `sudo apt install python3-numpy python3-pil python3-av ffmpeg`.
 Alternatively install `requirements.txt` in a virtual environment.
 
 From this directory:
@@ -55,6 +55,50 @@ not person/object recognition. Lighting changes and camera movement can trigger
 it; very small or slow motion can be missed. The preview uses the sampling rate;
 the **Full-rate stream** link returns to the original stream and resolution UI.
 
+## Continuous recording and storage
+
+Install **PyAV with libx264** (`python3-av` on Raspberry Pi OS) to enable continuous
+recording. It reads the existing full MJPEG stream and encodes H.264 MP4 directly;
+it does not open the camera again or depend on motion detection being enabled.
+Select a segment length (10–600 seconds, default 60) and frame-rate limit
+(1–60 fps, default 30), save settings, then press **Start recording**.
+**Stop recording** finalizes the current clip. These buttons change the saved
+recording switch only; save other edits first. Recording resumes after companion
+service restarts and camera reconnections while that switch remains enabled.
+Actual FPS depends on the source and encoder capacity; timestamps preserve elapsed
+time when frames are skipped. Resolution changes finish the current segment.
+A sudden power loss can leave the current temporary segment incomplete.
+
+Leave **Recording directory** blank for `~/.local/state/mjpg-motion/events` under
+the companion service account. On p6 this is
+`/home/timluo/.local/state/mjpg-motion/events`. Settings stay in the state directory;
+`--state-dir` also changes the blank-path recording default. A custom absolute
+path must be a dedicated empty folder or an existing MJPG-streamer recording
+folder, writable by that user. Changing it affects new clips and the visible
+archive; existing files stay in their original folder. Clear the field to return
+to the default. Both recording types share retention and storage limits. Only
+recognized event directories are pruned; active clips are protected.
+
+For a custom path outside the example systemd service's writable state tree,
+prepare access without disabling its sandbox:
+
+```sh
+sudo python3 setup_storage.py /mnt/camera/recordings --user timluo
+```
+
+Mount external storage first. The helper prepares the dedicated directory, adds
+one `ReadWritePaths` drop-in, backs up an existing drop-in, and restarts the
+companion. It does not select the directory: enter that path in the dashboard
+and save. Parent directories must allow traversal by the service user. If storage
+is unavailable, recording reports an error instead of silently changing folders.
+Use `--no-restart` to schedule the restart yourself.
+
+**Recordings & events** filters continuous clips and motion events, with **Older**
+and **Newest** paging. Play/download completed clips there; a running segment
+becomes playable when rotated or stopped. Optional burned-in timestamps apply to
+both types. Encoding 1080p with timestamps adds CPU load; reduce the FPS limit
+if needed. This feature is tested only on Raspberry Pi 5 running Raspberry Pi OS.
+
 ## Optional capture timestamps
 
 The **Date & time display** settings control the preview overlay, timestamp
@@ -79,11 +123,11 @@ and elapsed playback position. They are not rewritten.
 
 ## Recordings and notifications
 
-Settings and events default to `~/.local/state/mjpg-motion/`; override with
+Settings default to `~/.local/state/mjpg-motion/`; override with
 `--state-dir`. Settings are private to the service user, and each save backs up
 the previous file to `settings.json.bak`. Events contain timestamped metadata,
-`snapshot.jpg` and/or `clip.mp4`. Recent events link to the saved files.
-Failed encodes retain the raw `clip.mjpeg`, subject to normal retention limits.
+`snapshot.jpg` and/or `clip.mp4`. The archive links to the saved files.
+Failed motion encodes retain the raw `clip.mjpeg`, subject to normal retention limits.
 
 Enter an HTTP(S) URL for a receiver accepting this JSON POST, then enable the
 webhook option. Area numbers start at one. No camera images are sent:
@@ -108,7 +152,9 @@ node ../tests/test_time_ui.cjs
 
 Tests use synthetic frames and a loopback receiver, checking area exclusion,
 snapshots, playable MP4 output, webhook delivery, cooldown, configuration,
-retention, and resolution changes. They do not use the real camera.
+retention, custom storage, archive paging, full-stream recording, variable-rate
+playback times, restart persistence, and resolution changes. Native recording
+tests require PyAV; they skip when it is absent. They do not use the real camera.
 
 To roll back, stop/disable `mjpg-motion`, restore backed-up web files and the
 unit, and reload systemd. The original streamer needs no rebuild or restart.

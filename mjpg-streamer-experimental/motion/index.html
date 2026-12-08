@@ -23,8 +23,13 @@
       <p>Drag across the preview to add an area (up to 12). With no areas, the whole image is monitored. Areas follow resolution changes.</p>
       <button type="button" id="clear-areas">Clear all areas</button>
       <ul id="area-list"></ul>
-      <h2>Recent events</h2>
+      <h2>Recordings &amp; events</h2>
       <p>Snapshots and clips stay on this server until their retention limit. New clips may take a moment to finish.</p>
+      <div class="row">
+        <label>Show <select id="recording-filter"><option value="all">All recordings/events</option><option value="continuous">Continuous clips</option><option value="motion">Motion events</option></select></label>
+        <button type="button" id="newest-recordings">Newest</button>
+        <button type="button" id="older-recordings" disabled>Older recordings</button>
+      </div>
       <ol id="events"><li>No saved events yet.</li></ol>
     </section>
     <form id="settings-form">
@@ -35,6 +40,14 @@
         <label>Consecutive matching frames <input id="confirm_frames" type="number" min="1" max="10" required></label>
         <label>Seconds between events <input id="cooldown_seconds" type="number" min="1" max="3600" required></label>
         <label>Detection &amp; preview frames/second <input id="sample_fps" type="number" min="1" max="10" required></label>
+      </fieldset>
+      <fieldset><legend>Continuous recording</legend>
+        <label class="check"><input id="continuous_enabled" type="checkbox"> Record continuously, even without motion</label>
+        <label>Clip length (seconds) <input id="continuous_segment_seconds" type="number" min="10" max="600" required></label>
+        <label>Recording frame-rate limit <input id="continuous_fps" type="number" min="1" max="60" required></label>
+        <button type="button" id="continuous-toggle" disabled>Start continuous recording</button>
+        <p id="continuous-state" role="status">Stopped</p>
+        <small>Start/Stop uses saved settings immediately. Saving the form applies its checkbox and options. Recording uses the full camera stream and shares the retention/storage limits below. Completed clips appear in Recordings &amp; events.</small>
       </fieldset>
       <fieldset><legend>Responses</legend>
         <label class="check"><input id="visual_alert" type="checkbox"> Highlight motion in this UI</label>
@@ -56,7 +69,10 @@
         <small>Payload includes the event time, area numbers, and changed-pixel percentages. It contains no images. Use a JSON-compatible receiver.</small>
         <p id="webhook-state">Not sent</p>
       </fieldset>
-      <fieldset><legend>Storage limits</legend>
+      <fieldset><legend>Recording storage &amp; limits</legend>
+        <label>Recording directory <input id="recording_directory" type="text" placeholder="Leave empty for system default"></label>
+        <p id="recording-directory-info"></p>
+        <small>Leave blank to use the system default. Use a dedicated, writable folder. Existing files stay in their original folder when this changes.</small>
         <label>Keep recordings for days <input id="retention_days" type="number" min="1" max="365" required></label>
         <label>Maximum recording storage (MB) <input id="max_storage_mb" type="number" min="10" max="100000" required></label>
         <small>Oldest completed events are removed first. The budget can briefly be exceeded while clips are being encoded.</small>

@@ -155,8 +155,9 @@ class ValidationTests(unittest.TestCase):
             service.save_settings({'pixel_threshold': 40})
             self.assertEqual(json.loads((Path(state) / 'settings.json.bak').read_text())['pixel_threshold'], 30)
             self.assertEqual(MotionService(state, '', start=False).settings['pixel_threshold'], 40)
-            path = service.events / 'old'
+            path = service.events / '20260101T000000-deadbeef'
             path.mkdir()
+            (path / 'event.json').write_text(json.dumps(dict(id=path.name, timestamp='2026-01-01T00:00:00+00:00', areas=[1])))
             (path / 'snapshot.jpg').write_bytes(b'x' * (11 * 1024 * 1024))
             settings = validate_settings({'max_storage_mb': 10})
             service.prune(settings)

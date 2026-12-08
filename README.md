@@ -31,6 +31,10 @@ Inherited upstream plugins are not a claim of compatibility with Raspberry Pi 5.
   clips with before/after capture, and JSON webhook notifications separately.
   Recording retention and storage limits are configurable. Detection and
   recording start **off**; webhook delivery requires a receiver URL.
+- **Continuous recording:** record the full MJPEG stream independently of motion
+  detection, with rolling H.264 MP4 segments, a configurable frame-rate limit,
+  Start/Stop controls, retention, and timestamp-aware playback. Choose a dedicated
+  recording directory; the default is `~/.local/state/mjpg-motion/events`.
 - **Working RTSP output:** JPEG over RTP with TCP or UDP transport, multiple
   clients, reconnects, IPv4/IPv6, and independent plugin instances.
 - **Working UDP snapshot trigger:** filename requests save fresh JPEGs inside a
@@ -54,7 +58,7 @@ streamer before replacing its installed binaries or plugins.
 sudo apt-get install build-essential cmake pkg-config libjpeg-dev \
   libgstrtspserver-1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-  python3-numpy python3-pil ffmpeg
+  python3-numpy python3-pil python3-av ffmpeg
 
 git clone https://github.com/timckluo/mjpg-streamer.git
 cd mjpg-streamer/mjpg-streamer-experimental
@@ -85,6 +89,25 @@ mjpg_streamer -i 'input_uvc.so -d /dev/video0 -r 1280x720 -f 30' \
   -o 'output_http.so -w ./www -p 8080'
 ```
 
+### Run the camera as a systemd service
+
+After building and installing, prepare the account, installed web assets and unit:
+
+```sh
+sudo ./scripts/install-service.sh _build
+# Stop any manually launched streamer using this camera first.
+sudo systemctl enable --now mjpg_streamer@video0.service
+```
+
+The generated template uses the CMake prefix for both the executable and webroot:
+`/usr/local/share/mjpg-streamer/www` by default. The setup script installs that
+folder before the service is used; do not create an empty webroot as a substitute.
+For a `/usr` installation configure `-DCMAKE_INSTALL_PREFIX=/usr`; its webroot is
+`/usr/share/mjpg-streamer/www`. The old underscore path is no longer used.
+Re-run CMake and the setup script after updates. Check with
+`systemctl status mjpg_streamer@video0` and `journalctl -u mjpg_streamer@video0`.
+The service runs as `mjpg_streamer` with access through the `video` group.
+
 ### Motion dashboard
 
 Keep the streamer running and start the companion in another terminal:
@@ -98,8 +121,11 @@ Draw areas, configure detection and responses, then click **Save settings & area
 With no areas, the whole image is monitored. Settings and recordings persist in
 `~/.local/state/mjpg-motion/` by default.
 
-The preview and clips use the configurable sampling rate (1–10 fps); the original
-stream remains available at the camera's frame rate. Webhooks send event metadata
+The motion preview and event clips use the detection sampling rate (1–10 fps).
+Continuous recording uses the full stream with its own frame-rate limit (default
+30 fps), even with detection off. Save its segment length and storage options,
+then press **Start recording**; **Stop recording** finalizes the current segment.
+The saved recording preference survives dashboard closure and service restarts. Webhooks send event metadata
 as JSON, without images. Telegram/Discord endpoints that require their own
 payload format need an adapter.
 
@@ -119,7 +145,7 @@ Embedding defaults to off and re-encodes recorded frames, using additional CPU.
 Motion analysis uses the original frames, so the clock itself does not cause
 motion events. These live on-screen clocks are web UI overlays.
 
-Use **Play clip** in Recent events for the recorded player. Its **Show recorded
+Use **Play clip** in Recordings & events for the recorded player. Its **Show recorded
 date & time** toggle follows each frame's stored capture time, including the
 pre-roll. New clips include a small `timeline.json` sidecar for this purpose;
 keep it with the recording. **Download MP4** provides the video file, including
@@ -185,7 +211,7 @@ node --check motion/motion.js
 node motion/tests/test_ui.cjs
 ```
 
-Tests require Python Pillow, NumPy, FFmpeg/ffprobe, and Node.js for JavaScript
+Tests require Python Pillow, NumPy, PyAV, FFmpeg/ffprobe, and Node.js for JavaScript
 checks. Network tests use synthetic images and loopback listeners. Validation on
 Raspberry Pi 5/Raspberry Pi OS included real RTSP decoding, IPv6, concurrent
 outputs, reconnects, 1080p frames, shutdown, and sanitizer checks. Live webcam

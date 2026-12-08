@@ -18,23 +18,27 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from continuous import ContinuousRecorder, available as continuous_available
+from storage import prepare_directory, managed_event
 
 DEFAULTS = dict(enabled=False, visual_alert=True, save_snapshot=False, save_video=False,
                 webhook_enabled=False, webhook_url='', pixel_threshold=25,
                 min_changed_percent=3.0, confirm_frames=2, cooldown_seconds=10,
                 sample_fps=3, pre_roll_seconds=2, post_roll_seconds=5,
                 retention_days=7, max_storage_mb=1024, areas=[],
-                show_live_time=False, record_timestamp=False, timestamp_timezone="local")
+                show_live_time=False, record_timestamp=False, timestamp_timezone="local",
+                continuous_enabled=False, continuous_segment_seconds=60, continuous_fps=30, recording_directory="")
 RANGES = dict(pixel_threshold=(1, 255), min_changed_percent=(0.1, 100),
               confirm_frames=(1, 10), cooldown_seconds=(1, 3600), sample_fps=(1, 10),
               pre_roll_seconds=(0, 5), post_roll_seconds=(1, 30),
-              retention_days=(1, 365), max_storage_mb=(10, 100000))
+              retention_days=(1, 365), max_storage_mb=(10, 100000),
+              continuous_segment_seconds=(10, 600), continuous_fps=(1, 60))
 INTEGER_KEYS = set(RANGES) - {'min_changed_percent'}
 OPENER = build_opener(ProxyHandler({}))
 
@@ -43,7 +47,7 @@ def validate_settings(value):
     if not isinstance(value, dict) or set(value) - set(DEFAULTS):
         raise ValueError('Unknown settings')
     result = dict(DEFAULTS, **value)
-    for key in ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled', 'show_live_time', 'record_timestamp']:
+    for key in ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled', 'show_live_time', 'record_timestamp', 'continuous_enabled']:
         if type(result[key]) is not bool:
             raise ValueError(key + ' must be true or false')
     for key, (low, high) in RANGES.items():
@@ -53,6 +57,11 @@ def validate_settings(value):
         if key in INTEGER_KEYS and int(number) != number:
             raise ValueError(key + ' must be an integer')
         result[key] = int(number) if key in INTEGER_KEYS else float(number)
+    directory = result['recording_directory']
+    if not isinstance(directory, str) or len(directory) > 4096 or any(ord(c) < 32 for c in directory):
+        raise ValueError('Invalid recording directory')
+    if directory and not Path(directory).expanduser().is_absolute():
+        raise ValueError('Recording directory must be an absolute path, or empty for the system default')
     if result['timestamp_timezone'] not in ('local', 'UTC'):
         raise ValueError('Choose camera local time or UTC')
     url = result['webhook_url']
@@ -84,29 +93,34 @@ def frame_time(stamp):
     return dict(unix=stamp, local=local.strftime('%Y-%m-%d %H:%M:%S %Z'))
 
 
-def timestamped_jpeg(jpeg, stamp, settings):
-    if not settings['record_timestamp']:
-        return jpeg
+def draw_timestamp(image, stamp, settings):
     if settings['timestamp_timezone'] == 'UTC':
         text = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
     else:
         text = frame_time(stamp)['local']
+    image = image.convert('RGB')
+    draw = ImageDraw.Draw(image)
+    size = max(8, min(32, image.height // 24))
+    while True:
+        try:
+            font = ImageFont.truetype('DejaVuSansMono.ttf', size)
+        except OSError:
+            font = ImageFont.load_default()
+        box = draw.textbbox((0, 0), text, font=font)
+        if box[2] - box[0] <= image.width - 12 or size <= 6:
+            break
+        size -= 1
+    width, height = box[2] - box[0], box[3] - box[1]
+    draw.rectangle((3, 3, min(image.width - 1, width + 11), height + 11), fill='black')
+    draw.text((7 - box[0], 7 - box[1]), text, font=font, fill='white')
+    return image
+
+
+def timestamped_jpeg(jpeg, stamp, settings):
+    if not settings['record_timestamp']:
+        return jpeg
     with Image.open(io.BytesIO(jpeg)) as original:
-        image = original.convert('RGB')
-        draw = ImageDraw.Draw(image)
-        size = max(8, min(32, image.height // 24))
-        while True:
-            try:
-                font = ImageFont.truetype('DejaVuSansMono.ttf', size)
-            except OSError:
-                font = ImageFont.load_default()
-            box = draw.textbbox((0, 0), text, font=font)
-            if box[2] - box[0] <= image.width - 12 or size <= 6:
-                break
-            size -= 1
-        width, height = box[2] - box[0], box[3] - box[1]
-        draw.rectangle((3, 3, min(image.width - 1, width + 11), height + 11), fill='black')
-        draw.text((7 - box[0], 7 - box[1]), text, font=font, fill='white')
+        image = draw_timestamp(original, stamp, settings)
         output = io.BytesIO()
         image.save(output, format='JPEG', quality=90)
         return output.getvalue()
@@ -148,15 +162,21 @@ def atomic_json(path, value):
 
 class MotionService:
     def __init__(self, state, source, start=True):
-        self.state = Path(state)
+        self.state = Path(state).expanduser().resolve()
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.events = self.state / 'events'
-        self.events.mkdir(exist_ok=True, mode=0o700)
+        self.default_events = self.state / 'events'
+        self.default_events.mkdir(exist_ok=True, mode=0o700)
         self.config_path = self.state / 'settings.json'
         self.lock = threading.RLock()
         self.prune_lock = threading.Lock()
         self.frame_ready = threading.Condition(self.lock)
         self.settings = validate_settings(json.loads(self.config_path.read_text()) if self.config_path.exists() else {})
+        self.events = self.events_for(self.settings)
+        self.storage_error = ''
+        try:
+            prepare_directory(self.events, allow_legacy=not self.settings['recording_directory'])
+        except (OSError, ValueError):
+            self.storage_error = 'Selected recording folder is unavailable or not writable'
         self.revision = 0
         self.source = source
         self.stop = threading.Event()
@@ -164,7 +184,8 @@ class MotionService:
         self.sequence = 0
         self.status = dict(camera_ok=False, camera_error='', motion=False, scores=[],
                            triggered_areas=[], last_event=None, webhook_status='Not sent',
-                           recording=False, recording_error='', size=None, capture_time=None, capture_local_time=None)
+                           recording=False, recording_error=self.storage_error, size=None, capture_time=None, capture_local_time=None, continuous_active=False, continuous_state='Stopped',
+                           continuous_actual_fps=0, continuous_error='', continuous_segment=None)
         self.active_clip = None
         self.protected_clips = set()
         self.recent = collections.deque()
@@ -173,23 +194,46 @@ class MotionService:
         self.worker = threading.Thread(target=self.run, daemon=True)
         self.job_worker = threading.Thread(target=self.run_jobs, daemon=True)
         self.ffmpeg = shutil.which('ffmpeg')
+        self.continuous = ContinuousRecorder(self, draw_timestamp, frame_time, atomic_json)
         if start:
             self.job_worker.start()
             self.worker.start()
+            self.continuous.thread.start()
+
+    def events_for(self, settings):
+        return Path(settings['recording_directory']).expanduser().resolve() if settings['recording_directory'] else self.default_events
+
+    def recording_folder(self, settings):
+        return prepare_directory(self.events_for(settings), allow_legacy=not settings['recording_directory'])
 
     def get_settings(self):
         with self.lock:
             return json.loads(json.dumps(self.settings))
 
-    def save_settings(self, value):
+    def save_settings(self, value, check_storage=True):
         settings = validate_settings(value)
         if settings['save_video'] and not self.ffmpeg:
             raise ValueError('Install ffmpeg on the server before enabling video clips')
+        if settings['continuous_enabled'] and not continuous_available():
+            raise ValueError('Install python3-av to enable continuous recording')
         with self.lock:
+            if check_storage:
+                try:
+                    directory = self.recording_folder(settings)
+                except (OSError, ValueError) as error:
+                    raise ValueError(str(error)) from None
+            else:
+                directory = self.events_for(settings)
+            if settings['recording_directory']:
+                settings['recording_directory'] = str(directory)
             if self.config_path.exists():
                 shutil.copy2(self.config_path, self.state / 'settings.json.bak')
             atomic_json(self.config_path, settings)
             self.settings = settings
+            self.events = directory
+            if check_storage:
+                self.storage_error = ''
+                self.status['recording_error'] = ''
             self.revision += 1
         return settings
 
@@ -199,7 +243,10 @@ class MotionService:
             result.update(enabled=self.settings['enabled'], visual_alert=self.settings['visual_alert'],
                           ffmpeg_available=bool(self.ffmpeg), sequence=self.sequence,
                           show_live_time=self.settings['show_live_time'],
-                          timestamp_timezone=self.settings['timestamp_timezone'])
+                          timestamp_timezone=self.settings['timestamp_timezone'],
+                          continuous_enabled=self.settings['continuous_enabled'],
+                          continuous_available=continuous_available(), recording_directory=str(self.events),
+                          default_recording_directory=str(self.default_events), storage_error=self.storage_error)
             return result
 
     def event_info(self, directory):
@@ -208,20 +255,26 @@ class MotionService:
         video_id = event.get('video_event_id', directory.name)
         if not re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', video_id):
             raise ValueError('Invalid video ID')
-        video_path = self.events / video_id
+        video_path = directory.parent / video_id
         event['video_url'] = f'/events/{video_id}/clip.mp4' if (video_path / 'clip.mp4').exists() else None
         event['timeline_url'] = f'/events/{video_id}/timeline.json' if (video_path / 'timeline.json').exists() else None
         event['playback_url'] = f'/playback.html?event={directory.name}' if event['video_url'] else None
-        event['video_pending'] = (video_path / 'clip.mjpeg').exists()
+        with self.lock:
+            event['video_pending'] = video_path in self.protected_clips or (video_path / 'clip.mjpeg').exists()
         return event
 
-    def list_events(self):
+    def list_events(self, before=None, kind=None):
         result = []
+        if not self.events.is_dir():
+            return result
         for directory in sorted(self.events.iterdir(), reverse=True):
-            if not directory.is_dir():
+            if not managed_event(directory) or (before and directory.name >= before):
                 continue
             try:
-                result.append(self.event_info(directory))
+                event = self.event_info(directory)
+                if kind and event.get('recording_type', 'motion') != kind:
+                    continue
+                result.append(event)
             except (OSError, ValueError):
                 continue
             if len(result) >= 50:
@@ -239,8 +292,11 @@ class MotionService:
     def _prune(self, settings):
         now = time.time()
         directories = []
-        for path in self.events.iterdir():
-            if path.is_dir():
+        root = self.events_for(settings)
+        if not root.is_dir():
+            return
+        for path in root.iterdir():
+            if managed_event(path):
                 # Pending/active video is bounded in duration and never removed mid-write.
                 with self.lock:
                     protected = path in self.protected_clips
@@ -291,7 +347,7 @@ class MotionService:
         with self.lock:
             self.status['last_event'] = event
         if settings['save_snapshot'] or settings['save_video']:
-            path = self.events / event_id
+            path = self.recording_folder(settings) / event_id
             path.mkdir(mode=0o700)
             atomic_json(path / 'event.json', event)
             if settings['save_snapshot']:
@@ -355,7 +411,9 @@ class MotionService:
         last_prune = 0
         while not self.stop.is_set():
             started = time.monotonic()
-            settings = self.get_settings()
+            with self.lock:
+                settings = json.loads(json.dumps(self.settings))
+                current_revision = self.revision
             try:
                 with OPENER.open(self.source, timeout=4) as response:
                     jpeg = response.read(16 * 1024 * 1024 + 1)
@@ -364,9 +422,8 @@ class MotionService:
                 captured_at = time.time()
                 current, current_size = gray_image(jpeg)
                 now = time.monotonic()
-                with self.lock:
-                    changed_config = revision != self.revision
-                    revision = self.revision
+                changed_config = revision != current_revision
+                revision = current_revision
                 if changed_config or size != current_size:
                     previous, hits = None, []
                     self.finish_clip()
@@ -389,7 +446,11 @@ class MotionService:
                     if now >= self.active_clip['until'] or not settings['enabled']:
                         self.finish_clip()
                 if triggered and now - self.last_event >= settings['cooldown_seconds']:
-                    self.trigger(jpeg, scores, triggered, settings, now, captured_at)
+                    try:
+                        self.trigger(jpeg, scores, triggered, settings, now, captured_at)
+                    except (OSError, ValueError):
+                        with self.lock:
+                            self.status['recording_error'] = 'Could not save event; check recording folder and storage'
                     self.last_event = now
                 self.recent.append((now, captured_at, jpeg))
                 while self.recent and (now - self.recent[0][0] > settings['pre_roll_seconds'] or len(self.recent) > 50):
@@ -412,6 +473,8 @@ class MotionService:
         self.stop.set()
         if self.worker.is_alive():
             self.worker.join(timeout=6)
+        if self.continuous.thread.is_alive():
+            self.continuous.thread.join(timeout=8)
         if self.job_worker.is_alive():
             self.job_worker.join(timeout=125)
 
@@ -492,7 +555,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/status':
                 self.send(200, service.public_status())
             elif path == '/api/events':
-                self.send(200, service.list_events())
+                query = parse_qs(urlsplit(self.path).query)
+                before = query.get('before', [None])[0]
+                kind = query.get('kind', ['all'])[0]
+                if (before and not re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', before)) or kind not in ('all', 'motion', 'continuous'):
+                    self.send(400, {'error': 'Invalid recording page/filter'})
+                else:
+                    self.send(200, service.list_events(before, None if kind == 'all' else kind))
             elif re.fullmatch(r'/api/events/\d{8}T\d{6}-[0-9a-f]{8}', path):
                 try:
                     self.send(200, service.event_info(service.events / path.rsplit('/', 1)[1]))
@@ -521,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers.get('Host'):
             self.send(403, {'error': 'Origin rejected'})
             return
-        if urlsplit(self.path).path != '/api/settings':
+        if urlsplit(self.path).path not in ('/api/settings', '/api/recording'):
             self.send(404, {'error': 'Not found'})
             return
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
@@ -532,7 +601,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError('Invalid settings size')
             value = json.loads(self.rfile.read(length))
-            self.send(200, self.server.service.save_settings(value))
+            if urlsplit(self.path).path == '/api/recording':
+                if not isinstance(value, dict) or set(value) != {'enabled'} or type(value['enabled']) is not bool:
+                    raise ValueError('Recording requires an enabled boolean')
+                settings = self.server.service.get_settings()
+                settings['continuous_enabled'] = value['enabled']
+                value = settings
+            check_storage = not (urlsplit(self.path).path == '/api/recording' and not value['continuous_enabled'])
+            self.send(200, self.server.service.save_settings(value, check_storage=check_storage))
         except (ValueError, TypeError) as error:
             self.send(400, {'error': str(error)})
 

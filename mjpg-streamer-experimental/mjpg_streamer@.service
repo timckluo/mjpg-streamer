@@ -1,10 +1,21 @@
+# Default /usr/local installation. For other prefixes use the CMake-generated unit.
 [Unit]
-Description=A server for streaming Motion-JPEG from a video capture device
+Description=MJPG-streamer camera %I
 After=network.target
 
 [Service]
+Type=simple
 User=mjpg_streamer
-ExecStart=/usr/bin/mjpg_streamer -i 'input_uvc.so -d /dev/%I' -o 'output_http.so -w /usr/share/mjpg_streamer/www'
+SupplementaryGroups=video
+ExecStartPre=/usr/bin/test -r /usr/local/share/mjpg-streamer/www/index.html
+ExecStart=/usr/local/bin/mjpg_streamer -i "/usr/local/lib/mjpg-streamer/input_uvc.so -d /dev/%I -f 30" -o "/usr/local/lib/mjpg-streamer/output_http.so -w /usr/local/share/mjpg-streamer/www -p 8080"
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target

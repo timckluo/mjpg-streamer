@@ -13,18 +13,19 @@ class Element {
     setPointerCapture() {}
     releasePointerCapture() {}
 }
-const booleans = ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled', 'show_live_time', 'record_timestamp'];
-const numbers = ['pixel_threshold', 'min_changed_percent', 'confirm_frames', 'cooldown_seconds', 'sample_fps', 'pre_roll_seconds', 'post_roll_seconds', 'retention_days', 'max_storage_mb'];
+const booleans = ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled', 'show_live_time', 'record_timestamp', 'continuous_enabled'];
+const numbers = ['pixel_threshold', 'min_changed_percent', 'confirm_frames', 'cooldown_seconds', 'sample_fps', 'pre_roll_seconds', 'post_roll_seconds', 'retention_days', 'max_storage_mb', 'continuous_segment_seconds', 'continuous_fps'];
 let settings = {enabled: false, visual_alert: true, save_snapshot: false, save_video: false,
-    webhook_enabled: false, show_live_time: false, record_timestamp: false, timestamp_timezone: 'local', webhook_url: '', pixel_threshold: 25, min_changed_percent: 3,
+    webhook_enabled: false, show_live_time: false, record_timestamp: false, timestamp_timezone: 'local', continuous_enabled: false, continuous_segment_seconds: 60, continuous_fps: 30, recording_directory: '', webhook_url: '', pixel_threshold: 25, min_changed_percent: 3,
     confirm_frames: 2, cooldown_seconds: 10, sample_fps: 3, pre_roll_seconds: 2,
     post_roll_seconds: 5, retention_days: 7, max_storage_mb: 1024, areas: []};
 const elements = {};
 for (const id of [...booleans, ...numbers, 'webhook_url', 'areas-overlay', 'preview', 'preview-wrap',
-    'timestamp_timezone', 'preview-time', 'stream-link', 'clear-areas', 'area-list', 'settings-form', 'message', 'save', 'events',
+    'recording_directory', 'recording-directory-info', 'continuous-toggle', 'continuous-state', 'recording-filter', 'newest-recordings', 'older-recordings', 'timestamp_timezone', 'preview-time', 'stream-link', 'clear-areas', 'area-list', 'settings-form', 'message', 'save', 'events',
     'motion-state', 'camera-size', 'webhook-state']) elements[id] = new Element(booleans.includes(id) ? 'checkbox' : numbers.includes(id) ? 'number' : 'url');
 let interval, saved = null, failSave = false;
-const context = {URL, Date, Math, Number, Object, Boolean, Error, CameraTime: require('../../www/time.js'),
+elements['recording-filter'].value = 'all';
+const context = {URL, URLSearchParams, Date, Math, Number, Object, Boolean, Error, CameraTime: require('../../www/time.js'),
     document: {getElementById: id => elements[id], createElement: () => new Element(), createElementNS: () => new Element(), createTextNode: text => ({textContent: text})},
     window: {location: {href: 'http://[::1]:8081/'}, setInterval: fn => {interval = fn;}, addEventListener() {}},
     fetch: async (url, options) => {
@@ -35,9 +36,10 @@ const context = {URL, Date, Math, Number, Object, Boolean, Error, CameraTime: re
                 saved = JSON.parse(options.body); settings = saved;
             }
             data = settings;
+        } else if (url === '/api/recording') { settings.continuous_enabled = JSON.parse(options.body).enabled; data = settings;
         } else if (url === '/api/status') data = {visual_alert: true, triggered_areas: [0], enabled: true,
             camera_ok: true, motion: true, size: [1920, 1080], sequence: 1, ffmpeg_available: true,
-            webhook_status: 'Delivered', recording_error: ''};
+            webhook_status: 'Delivered', recording_error: '', continuous_available: true, continuous_enabled: settings.continuous_enabled, continuous_state: 'Stopped', recording_directory: '/default/events', default_recording_directory: '/default/events'};
         else if (url === '/api/events') data = [{timestamp: new Date().toISOString(), areas: [1], snapshot_url: '/events/test/snapshot.jpg', playback_url: '/playback.html?event=test', video_url: '/events/test/clip.mp4'}];
         else throw new Error('Unexpected URL ' + url);
         return {ok: true, json: async () => data};
@@ -47,6 +49,10 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../motion.js'), 'utf8'), context);
     await flush();
     assert.equal(elements.save.disabled, false);
+    await elements['continuous-toggle'].listeners.click(); await flush();
+    assert.equal(settings.continuous_enabled, true);
+    await elements['continuous-toggle'].listeners.click(); await flush();
+    assert.equal(settings.continuous_enabled, false);
     const links = elements.events.children[0].children;
     assert(links.some(link => link.textContent === 'Play clip'));
     assert(links.some(link => link.textContent === 'Download MP4' && link.attributes.download === ''));
@@ -70,6 +76,10 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     assert.equal(saved.webhook_url, 'http://127.0.0.1/receiver');
     assert.equal(saved.show_live_time, true); assert.equal(saved.record_timestamp, true);
     assert.equal(saved.timestamp_timezone, 'local');
+    assert.equal(saved.continuous_enabled, true);
+    assert.equal(saved.recording_directory, '');
+    assert.equal(saved.continuous_segment_seconds, 60);
+    assert.equal(saved.continuous_fps, 30);
     assert.match(elements.message.textContent, /saved/);
     const remove = elements['area-list'].children[0].children[1];
     remove.listeners.click();

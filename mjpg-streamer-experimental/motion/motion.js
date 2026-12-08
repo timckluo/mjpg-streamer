@@ -3,7 +3,7 @@
     const ids = ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled',
         'webhook_url', 'pixel_threshold', 'min_changed_percent', 'confirm_frames',
         'cooldown_seconds', 'sample_fps', 'pre_roll_seconds', 'post_roll_seconds',
-        'retention_days', 'max_storage_mb', 'show_live_time', 'record_timestamp', 'timestamp_timezone'];
+        'retention_days', 'max_storage_mb', 'show_live_time', 'record_timestamp', 'timestamp_timezone', 'continuous_enabled', 'continuous_segment_seconds', 'continuous_fps', 'recording_directory'];
     const $ = id => document.getElementById(id);
     const overlay = $('areas-overlay');
     const ns = 'http://www.w3.org/2000/svg';
@@ -11,6 +11,7 @@
     let loaded = false, dirty = false, visual = true, previewBusy = false;
     let pollBusy = false, pollCount = 0, sequence = -1, previewFailed = false;
     let lastEvent = null;
+    let recordingEnabled = false, recordingAction = false, olderPage = false, lastRecording = null;
     const streamURL = new URL(window.location.href);
     streamURL.port = '8080'; streamURL.pathname = '/stream.html'; streamURL.search = ''; streamURL.hash = '';
     $('stream-link').href = streamURL.href;
@@ -112,16 +113,49 @@
         if (visual && lastEvent && !dirty) message('Last motion: ' + new Date(lastEvent.timestamp).toLocaleString());
     });
     $('preview').addEventListener('error', () => { previewBusy = false; previewFailed = true; });
+    function eventURL(before) {
+        const query = new URLSearchParams();
+        if ($('recording-filter').value !== 'all') query.set('kind', $('recording-filter').value);
+        if (before) query.set('before', before);
+        return '/api/events' + (query.toString() ? '?' + query.toString() : '');
+    }
+    $('recording-filter').addEventListener('change', async () => {
+        olderPage = false;
+        try { renderEvents(await api(eventURL())); } catch (error) { message(error.message, true); }
+    });
+    $('newest-recordings').addEventListener('click', async () => {
+        olderPage = false;
+        try { renderEvents(await api(eventURL())); } catch (error) { message(error.message, true); }
+    });
+    $('older-recordings').addEventListener('click', async () => {
+        if (!lastRecording) return;
+        try { const events = await api(eventURL(lastRecording)); olderPage = true; renderEvents(events); }
+        catch (error) { message(error.message, true); }
+    });
+    $('continuous-toggle').addEventListener('click', async () => {
+        if (recordingAction) return;
+        recordingAction = true; $('continuous-toggle').disabled = true;
+        try {
+            const settings = await api('/api/recording', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !recordingEnabled})});
+            recordingEnabled = settings.continuous_enabled;
+            $('continuous_enabled').checked = recordingEnabled;
+            message(recordingEnabled ? 'Continuous recording enabled. The server keeps recording after this page closes.' : 'Continuous recording stopped; the current clip is being finalized.');
+        } catch (error) { message(error.message, true); }
+        finally { recordingAction = false; }
+        poll();
+    });
     function renderEvents(events) {
+        lastRecording = events.length ? events[events.length - 1].id : null;
+        $('older-recordings').disabled = events.length < 50;
         $('events').replaceChildren();
         if (!events.length) { const li = document.createElement('li'); li.textContent = 'No saved events yet.'; $('events').appendChild(li); }
         events.forEach(event => {
             const li = document.createElement('li');
-            li.appendChild(document.createTextNode(new Date(event.timestamp).toLocaleString() + ' — areas ' + event.areas.join(', ') + ' '));
+            li.appendChild(document.createTextNode(new Date(event.timestamp).toLocaleString() + (event.recording_type === 'continuous' ? ' — Continuous clip ' : ' — areas ' + event.areas.join(', ') + ' ')));
             [['snapshot_url', 'Snapshot'], ['playback_url', 'Play clip'], ['video_url', 'Download MP4']].forEach(([key, text]) => {
                 if (event[key]) { const link = document.createElement('a'); link.href = event[key]; link.textContent = text; if (key === 'video_url') link.setAttribute('download', ''); else { link.target = '_blank'; link.rel = 'noopener'; } li.appendChild(link); }
             });
-            if (event.video_pending) li.appendChild(document.createTextNode('Clip processing…'));
+            if (event.video_pending) li.appendChild(document.createTextNode('Recording / processing…'));
             $('events').appendChild(li);
         });
     }
@@ -136,6 +170,15 @@
             $('motion-state').textContent = !status.camera_ok ? status.camera_error : !status.enabled ? 'Detection off' : visual && status.motion ? 'Motion in area(s): ' + triggered.map(i => i + 1).join(', ') : visual ? 'Monitoring selected areas' : 'Detection running; visual alerts off';
             $('camera-size').textContent = status.size ? status.size.join(' × ') : '';
             $('webhook-state').textContent = status.webhook_status;
+            $('recording-directory-info').textContent = 'Current: ' + status.recording_directory + ' | System default: ' + status.default_recording_directory + (status.storage_error ? ' | ' + status.storage_error : '');
+            recordingEnabled = Boolean(status.continuous_enabled);
+            $('continuous-toggle').textContent = recordingEnabled ? 'Stop continuous recording' : 'Start continuous recording';
+            $('continuous-toggle').disabled = recordingAction || !status.continuous_available;
+            $('continuous_enabled').disabled = !status.continuous_available;
+            $('continuous-state').textContent = !status.continuous_available ? 'Install python3-av to enable continuous recording' :
+                (status.continuous_state || 'Stopped') + (status.continuous_active ? ' — ' + status.continuous_actual_fps + ' fps' : '') +
+                (status.continuous_error ? ': ' + status.continuous_error : '');
+
             $('preview-time').hidden = !status.show_live_time || !status.camera_ok;
             $('preview-time').textContent = status.capture_time ? CameraTime.recorded({unix: status.capture_time, local: status.capture_local_time}, status.timestamp_timezone) : 'Capture time unavailable';
             if (status.size) $('preview-wrap').style.aspectRatio = status.size[0] + ' / ' + status.size[1];
@@ -143,7 +186,7 @@
             if (status.last_event && visual) lastEvent = status.last_event;
             if (!dirty && status.recording_error) message(status.recording_error, true);
             if (!status.ffmpeg_available) { $('save_video').disabled = true; $('save_video').title = 'Install ffmpeg on the server to enable clips'; }
-            if (pollCount++ % 5 === 0) renderEvents(await api('/api/events'));
+            if (pollCount++ % 5 === 0 && !olderPage) renderEvents(await api(eventURL()));
             draw();
         } catch (error) { if (!dirty) message('Motion service unavailable; retrying…', true); }
         finally { pollBusy = false; }

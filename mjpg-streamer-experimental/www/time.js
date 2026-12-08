@@ -13,7 +13,17 @@
     }
     function frameAt(timeline, seconds) {
         if (!timeline || !Array.isArray(timeline.frames) || !timeline.frames.length || !(timeline.fps > 0)) return null;
-        var index = Math.floor(Math.max(0, Number(seconds) || 0) * timeline.fps + 0.00001);
+        var position = Math.max(0, Number(seconds) || 0);
+        if (typeof timeline.frames[0].offset === 'number') {
+            var low = 0, high = timeline.frames.length;
+            while (low < high) {
+                var middle = Math.floor((low + high) / 2);
+                if (timeline.frames[middle].offset <= position + 0.00001) low = middle + 1;
+                else high = middle;
+            }
+            return timeline.frames[Math.max(0, low - 1)];
+        }
+        var index = Math.floor(position * timeline.fps + 0.00001);
         return timeline.frames[Math.min(timeline.frames.length - 1, index)];
     }
     function recorded(frame, zone) {

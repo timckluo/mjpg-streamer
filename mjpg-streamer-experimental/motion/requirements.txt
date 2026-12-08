@@ -1,3 +1,5 @@
 # Distribution packages python3-numpy and python3-pil also work.
 numpy>=1.24
 Pillow>=9.4
+# Required for continuous full-stream MP4 recording (Debian: python3-av).
+av>=12
