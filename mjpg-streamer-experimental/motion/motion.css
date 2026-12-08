@@ -36,3 +36,20 @@ select { font: inherit; padding: 8px; }
 
 /* Native timed text remains part of video-only fullscreen playback. */
 .playback-frame video::cue { font-family: monospace; color: white; background-color: rgba(0,0,0,.75); }
+
+.playback-transport { padding: 12px; background: #e3edf8; color: #233047; }
+.playback-transport .seek-label { margin: 0 0 5px; }
+.playback-transport input[type=range] { padding: 0; cursor: pointer; }
+.transport-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.transport-row label { display: flex; align-items: center; gap: 6px; margin: 0; }
+.transport-row .jump-label input { width: 7em; }
+#playback-position { font: 14px monospace; white-space: nowrap; }
+#seek-help { margin-top: 10px; }
+#transport-status { margin: 8px 0 0; }
+#transport-status:empty { display: none; }
+.playback-frame:fullscreen { max-width: none; width: 100%; height: 100%; display: flex; flex-direction: column; background: black; }
+.playback-frame:fullscreen video { flex: 1; min-height: 0; object-fit: contain; }
+.playback-frame:fullscreen .playback-transport { flex: none; max-height: 45vh; overflow: auto; }
+.playback-frame:-webkit-full-screen { max-width: none; width: 100%; height: 100%; display: flex; flex-direction: column; background: black; }
+.playback-frame:-webkit-full-screen video { flex: 1; min-height: 0; object-fit: contain; }
+.playback-frame:-webkit-full-screen .playback-transport { flex: none; max-height: 45vh; overflow: auto; }

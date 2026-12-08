@@ -63,6 +63,7 @@ async function player(timeline) {
     older.video.currentTime = 7.5; older.video.listeners.seeked();
     assert.equal(older.track.cues[0].startTime, 7);
     assert.match(older.track.cues[0].text, /Playback 7s/);
+    assert.equal(older.track.mode, 'showing', 'seeking older clips keeps native timestamps visible');
     older.video.currentTime = 1; older.video.listeners.seeked();
     assert.match(older.track.cues[0].text, /Playback 1s/);
     console.log('PASS video-attached fullscreen timestamp cues, variable timing, seeking, zones, duration changes, toggles, and legacy clips');

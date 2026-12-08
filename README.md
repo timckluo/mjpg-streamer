@@ -149,7 +149,13 @@ Use **Play clip** in Recordings & events for the recorded player. Its **Show rec
 date & time** toggle follows each frame's stored capture time, including the
 pre-roll. Timestamps use a video text track so they also appear in video-only
 fullscreen playback. New clips include a small `timeline.json` sidecar for this purpose;
-keep it with the recording. **Download MP4** provides the video file, including
+keep it with the recording. Playback includes a seek bar, **±10 seconds** buttons,
+**Fast forward** cycling through 2×/4×/8×/16× and back to 1×, and a 0.25×–16× speed
+selector. **Jump to** accepts seconds or `m:ss` / `h:mm:ss`. The player's
+**Fullscreen** button keeps these controls visible. Focus the player and use
+Left/Right to skip 10 seconds (Shift: 60), Home/End, or `[` / `]` to change speed.
+Browser support and decoding performance may limit the highest rates.
+**Download MP4** provides the video file, including
 embedded text when that option was enabled during capture. Embedded text is
 permanent; the player's extra overlay can be toggled independently.
 
@@ -208,6 +214,7 @@ node --check www/version.js
 node tests/test_version_ui.cjs
 node tests/test_time_ui.cjs
 node tests/test_playback_fullscreen.cjs
+node tests/test_playback_controls.cjs
 node --check www/resolution.js
 node --check motion/motion.js
 node motion/tests/test_ui.cjs

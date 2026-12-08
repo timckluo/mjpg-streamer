@@ -9,9 +9,30 @@
 <body><main>
   <header><h1>Recorded playback</h1><a href="/">Back to motion dashboard</a></header>
   <p id="playback-status" role="status">Loading recording...</p>
-  <div class="playback-frame">
+  <div id="playback-frame" class="playback-frame" tabindex="0" aria-label="Video player">
     <video id="recorded-video" controls preload="metadata" playsinline></video>
     <span id="playback-time" class="camera-time-overlay" hidden></span>
+    <div class="playback-transport" role="group" aria-label="Playback controls">
+      <label class="seek-label" for="playback-seek">Seek through recording</label>
+      <input id="playback-seek" type="range" min="0" max="0" step="0.1" value="0" disabled>
+      <div class="transport-row">
+        <output id="playback-position" for="playback-seek">0:00 / 0:00</output>
+        <button id="skip-back" type="button" disabled>−10 seconds</button>
+        <button id="skip-forward" type="button" disabled>+10 seconds</button>
+        <button id="fast-forward" type="button" disabled>Fast forward</button>
+        <label class="speed-label">Speed <select id="playback-speed" disabled>
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+          <option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option>
+          <option value="2">2×</option><option value="4">4×</option>
+          <option value="8">8×</option><option value="16">16×</option>
+        </select></label>
+        <label class="jump-label">Jump to <input id="seek-position" type="text" placeholder="1:30" aria-describedby="seek-help" disabled></label>
+        <button id="seek-go" type="button" disabled>Go</button>
+        <button id="playback-fullscreen" type="button" aria-pressed="false">Fullscreen</button>
+      </div>
+      <small id="seek-help">Jump using seconds or m:ss / h:mm:ss. Focus the player: ←/→ skip 10s (Shift: 60s), Home/End, [/] change speed.</small>
+      <p id="transport-status" role="status"></p>
+    </div>
   </div>
   <div class="row playback-options">
     <label class="check"><input id="show-recorded-time" type="checkbox"> Show recorded date &amp; time</label>

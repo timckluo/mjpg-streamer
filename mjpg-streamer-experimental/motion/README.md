@@ -115,6 +115,13 @@ stays tied to the recorded time while paused, seeking, or changing speed.
 The timestamp is attached to the video as timed text, so the native fullscreen
 player includes it. Browsers without timed-text support use the inline overlay.
 Video byte-range responses support seeking without downloading the whole clip.
+Use the seek bar, **−10 seconds** / **+10 seconds**, or **Jump to** (seconds,
+`m:ss`, or `h:mm:ss`). The speed selector offers 0.25×–16×; **Fast forward** cycles
+2×, 4×, 8×, 16×, then normal speed. Browser/CPU limits can affect high rates.
+The player's **Fullscreen** button includes the transport controls. Keyboard
+shortcuts while the player is focused: Left/Right skip 10 seconds (Shift: 60),
+Home/End seek to the beginning/end, and `[` / `]` change speed. Seeking preserves
+the paused/playing state, and timestamps follow the selected media position.
 
 The player's **Show recorded date & time** and time-zone preferences are saved
 in that browser. Timestamp embedding is independent and permanent in new files.
@@ -151,6 +158,7 @@ node --check motion.js
 node tests/test_ui.cjs
 node ../tests/test_time_ui.cjs
 node ../tests/test_playback_fullscreen.cjs
+node ../tests/test_playback_controls.cjs
 ```
 
 Tests use synthetic frames and a loopback receiver, checking area exclusion,
