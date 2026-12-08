@@ -23,6 +23,10 @@ Inherited upstream plugins are not a claim of compatibility with Raspberry Pi 5.
   when the browser closes. Draw up to 12 detection rectangles, adjust sensitivity,
   confirmation frames and cooldown, and save shared settings. Normalized areas
   survive resolution changes.
+- **Optional date/time display:** enable the camera clock in the Stream page or
+  capture time in the motion preview, with camera-local time or UTC. The recorded
+  player can show per-frame capture times while pausing, seeking, or changing speed.
+  A separate option embeds timestamps permanently in new snapshots and MP4 clips.
 - **Independent motion responses:** enable visual alerts, event snapshots, MP4
   clips with before/after capture, and JSON webhook notifications separately.
   Recording retention and storage limits are configurable. Detection and
@@ -103,6 +107,28 @@ See the [motion guide](mjpg-streamer-experimental/motion/README.md) for all
 settings, storage behavior, webhook format, and the p6 systemd installation example.
 Adjust the example service's user and paths for your machine.
 
+### Date/time during live viewing and playback
+
+On the **Stream** page, enable **Show date & time** and choose camera-local time
+or UTC. This preference is saved in that browser. The clock follows p6's server
+clock; it does not rely on the viewing computer's wall clock.
+
+In the motion dashboard, use **Date & time display** and save settings to enable
+capture time on its preview or permanently embed it in newly saved media.
+Embedding defaults to off and re-encodes recorded frames, using additional CPU.
+Motion analysis uses the original frames, so the clock itself does not cause
+motion events. These live on-screen clocks are web UI overlays.
+
+Use **Play clip** in Recent events for the recorded player. Its **Show recorded
+date & time** toggle follows each frame's stored capture time, including the
+pre-roll. New clips include a small `timeline.json` sidecar for this purpose;
+keep it with the recording. **Download MP4** provides the video file, including
+embedded text when that option was enabled during capture. Embedded text is
+permanent; the player's extra overlay can be toggled independently.
+
+Older clips remain playable and show their event time plus elapsed playback
+position because no per-frame capture times were stored for them.
+
 ### RTSP and UDP outputs
 
 These are optional outputs selected when launching the streamer. The following
@@ -153,6 +179,7 @@ MJPG_BUILD_DIR="$PWD/_build" python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s motion/tests -v
 node --check www/version.js
 node tests/test_version_ui.cjs
+node tests/test_time_ui.cjs
 node --check www/resolution.js
 node --check motion/motion.js
 node motion/tests/test_ui.cjs

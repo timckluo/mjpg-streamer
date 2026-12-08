@@ -26,3 +26,10 @@ button:disabled { opacity: .5; cursor: wait; } #save { background: #1456a0; colo
 #message { padding: 12px; background: #e3edf8; border-radius: 5px; } #message.error { background: #ffe4df; }
 #events { padding-left: 24px; } #events li { padding: 9px 0; } #events a { margin-right: 12px; }
 @media (max-width: 850px) { .layout { grid-template-columns: 1fr; } main { padding: 14px; } }
+
+.camera-time-overlay { position: absolute; top: 10px; left: 10px; z-index: 5; padding: 5px 8px; background: rgba(0,0,0,.75); color: white; font: 13px/1.4 monospace; pointer-events: none; }
+.camera-time-overlay[hidden] { display: none; }
+select { font: inherit; padding: 8px; }
+.playback-frame { position: relative; max-width: 1000px; background: #172033; }
+.playback-frame video { display: block; width: 100%; }
+.playback-options { margin: 16px 0; }

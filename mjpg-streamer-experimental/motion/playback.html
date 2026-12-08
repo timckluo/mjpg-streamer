@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recorded camera playback</title>
+  <link rel="stylesheet" href="/motion.css">
+  <script src="/time.js" defer></script><script src="/playback.js" defer></script>
+</head>
+<body><main>
+  <header><h1>Recorded playback</h1><a href="/">Back to motion dashboard</a></header>
+  <p id="playback-status" role="status">Loading recording...</p>
+  <div class="playback-frame">
+    <video id="recorded-video" controls preload="metadata" playsinline></video>
+    <span id="playback-time" class="camera-time-overlay" hidden></span>
+  </div>
+  <div class="row playback-options">
+    <label class="check"><input id="show-recorded-time" type="checkbox"> Show recorded date &amp; time</label>
+    <label>Time zone <select id="playback-zone"><option value="local">Camera local time</option><option value="UTC">UTC</option></select></label>
+    <a id="download-video" download>Download MP4</a>
+  </div>
+  <p id="timestamp-note"></p>
+</main></body></html>

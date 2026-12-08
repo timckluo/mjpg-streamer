@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import DEFAULTS, Handler, MotionService, Server, motion_scores, validate_settings
+from server import DEFAULTS, Handler, MotionService, Server, motion_scores, validate_settings, timestamped_jpeg, frame_time
 
 
 def jpeg(changed=False, size=(160, 120)):
@@ -43,7 +43,7 @@ class ValidationTests(unittest.TestCase):
                       {'sample_fps': 0}, {'pixel_threshold': True},
                       {'min_changed_percent': float('nan')}, {'webhook_url': 'file:///etc/passwd'},
                       {'webhook_enabled': True}, {'unknown': 1}, {'enabled': 'true'},
-                      {'confirm_frames': 1.5}]:
+                      {'confirm_frames': 1.5}, {'show_live_time': 'yes'}, {'record_timestamp': 1}, {'timestamp_timezone': 'invalid'}]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_settings(value)
 
@@ -56,6 +56,39 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(motion_scores(before, after, [], 25), [4])
         self.assertEqual(motion_scores(None, after, areas, 25), [])
         self.assertEqual(motion_scores(before, after[:50], areas, 25), [])
+
+    def test_optional_timestamp_changes_saved_image_only(self):
+        original = jpeg()
+        settings = dict(DEFAULTS, timestamp_timezone='UTC')
+        self.assertEqual(timestamped_jpeg(original, 1796688000, settings), original)
+        settings['record_timestamp'] = True
+        changed = timestamped_jpeg(original, 1796688000, settings)
+        with Image.open(io.BytesIO(changed)) as image:
+            pixels = np.asarray(image)
+            self.assertEqual(image.size, (160, 120))
+            self.assertTrue(pixels[:30].any())
+            self.assertFalse(pixels[40:].any())
+        self.assertNotEqual(original, changed)
+        # Analysis uses the untouched source; clock rendering never feeds it.
+        with Image.open(io.BytesIO(original)) as image:
+            self.assertFalse(np.asarray(image).any())
+
+    def test_clip_timeline_includes_pre_roll_and_trigger(self):
+        with tempfile.TemporaryDirectory() as state:
+            service = MotionService(state, '', start=False)
+            settings = dict(DEFAULTS, save_video=True, pre_roll_seconds=2)
+            service.recent.append((8.5, 1000.0, jpeg()))
+            service.recent.append((9.0, 1000.5, jpeg()))
+            service.trigger(jpeg(), [5], [0], settings, 10.0, captured_at=1001.5)
+            path = service.active_clip['path']
+            service.append_clip_frame(service.active_clip, jpeg(), 1002.0)
+            service.finish_clip()
+            timeline = json.loads((path / 'timeline.json').read_text())
+            self.assertEqual([frame['unix'] for frame in timeline['frames']], [1000.0, 1000.5, 1001.5, 1002.0])
+            self.assertEqual(timeline['fps'], settings['sample_fps'])
+            self.assertFalse(timeline['burned_in'])
+            self.assertTrue(all(frame['local'] for frame in timeline['frames']))
+            self.assertEqual(service.list_events()[0]['timeline_url'], f'/events/{path.name}/timeline.json')
 
     def test_responses_are_independent(self):
         for response in ['visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled']:
@@ -73,6 +106,47 @@ class ValidationTests(unittest.TestCase):
                 if events:
                     self.assertEqual(bool(events[0]['snapshot_url']), response == 'save_snapshot')
                 service.finish_clip()
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed for embedded clip test')
+    def test_embedded_video_has_timestamp_and_aligned_timeline(self):
+        with tempfile.TemporaryDirectory() as state:
+            service = MotionService(state, '', start=False)
+            settings = dict(DEFAULTS, save_video=True, save_snapshot=True, record_timestamp=True,
+                            timestamp_timezone='UTC', sample_fps=2)
+            stamp = 1796688000.0
+            service.recent.append((9.0, stamp - 1, jpeg()))
+            service.trigger(jpeg(), [10], [0], settings, 10.0, captured_at=stamp)
+            path = service.active_clip['path']
+            service.append_clip_frame(service.active_clip, jpeg(), stamp + .5)
+            service.finish_clip()
+            service.job_worker.start()
+            try:
+                wait_until(lambda: service.jobs.unfinished_tasks == 0, timeout=20)
+                self.assertTrue((path / 'clip.mp4').exists(), service.public_status())
+                timeline = json.loads((path / 'timeline.json').read_text())
+                self.assertTrue(timeline['burned_in'])
+                self.assertEqual([frame['unix'] for frame in timeline['frames']], [stamp - 1, stamp, stamp + .5])
+                data = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(path / 'clip.mp4'),
+                    '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-'])
+                with Image.open(io.BytesIO(data)) as image:
+                    self.assertEqual(image.size, (160, 120))
+                    self.assertTrue(np.asarray(image)[:35].any())
+                with Image.open(path / 'snapshot.jpg') as image:
+                    self.assertTrue(np.asarray(image)[:35].any())
+            finally:
+                service.close()
+
+    def test_old_recordings_keep_event_time_without_inventing_frame_times(self):
+        with tempfile.TemporaryDirectory() as state:
+            service = MotionService(state, '', start=False)
+            path = service.events / '20261207T010000-deadbeef'
+            path.mkdir()
+            (path / 'event.json').write_text(json.dumps(dict(id=path.name, timestamp='2026-12-07T01:00:00+00:00', areas=[1])))
+            (path / 'clip.mp4').write_bytes(b'legacy')
+            info = service.event_info(path)
+            self.assertTrue(info['playback_url'])
+            self.assertIsNone(info['timeline_url'])
+            self.assertEqual(info['timestamp'], '2026-12-07T01:00:00+00:00')
 
     def test_persistence_backup_and_retention(self):
         with tempfile.TemporaryDirectory() as state:
@@ -143,7 +217,7 @@ class IntegrationTests(unittest.TestCase):
         return self.opener.open(request, timeout=5)
 
     def test_api_origin_rejection_and_ui_assets(self):
-        for path in ['/', '/motion.js', '/motion.css', '/api/status', '/api/settings', '/api/events']:
+        for path in ['/', '/motion.js', '/motion.css', '/api/status', '/api/settings', '/api/events', '/time.js', '/playback.html', '/playback.js']:
             with self.request(path) as response:
                 self.assertEqual(response.status, 200)
                 self.assertTrue(response.read())
@@ -182,6 +256,27 @@ class IntegrationTests(unittest.TestCase):
         events = self.service.list_events()
         self.assertEqual(len(events), 1)  # Cooldown suppresses repeated changes.
         event = events[0]
+        with self.request('/api/events/' + event['id']) as response:
+            details = json.load(response)
+        self.assertTrue(details['playback_url'])
+        with self.request(details['timeline_url']) as response:
+            timeline = json.load(response)
+        self.assertTrue(timeline['frames'])
+        self.assertEqual(timeline['fps'], settings['sample_fps'])
+        for frame in timeline['frames']:
+            self.assertIsInstance(frame['unix'], (int, float))
+        probe_frames = subprocess.check_output(['ffprobe', '-v', 'error', '-count_frames',
+            '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'json',
+            str(self.service.events / event['id'] / 'clip.mp4')], text=True)
+        self.assertEqual(int(json.loads(probe_frames)['streams'][0]['nb_read_frames']), len(timeline['frames']))
+        request = Request(self.ui + event['video_url'], headers={'Range': 'bytes=10-29'})
+        with self.opener.open(request, timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(len(response.read()), 20)
+            self.assertTrue(response.headers['Content-Range'].startswith('bytes 10-29/'))
+        with self.assertRaises(HTTPError) as error:
+            self.opener.open(Request(self.ui + event['video_url'], headers={'Range': 'bytes=999999999-'}))
+        self.assertEqual(error.exception.code, 416)
         self.assertTrue(event['snapshot_url'])
         with self.request(event['snapshot_url']) as response:
             with Image.open(io.BytesIO(response.read())) as image:

@@ -78,3 +78,12 @@ The companion service supports multiple detection rectangles, visual alerts,
 event snapshots, MP4 clips, and JSON webhook notifications. Each response is
 independently configurable. See [motion/README.md](motion/README.md) for setup,
 settings, storage limits, and tests. Detection and recording start disabled.
+
+### Optional time display
+
+The Stream page has a per-browser **Show date & time** toggle (camera-local/UTC).
+The motion dashboard adds saved preview and recording timestamp options.
+New MP4 clips store per-frame capture times for the optional **Play clip** clock;
+a separate checkbox permanently embeds time in new snapshots and clips.
+See the [project README](../README.md#datetime-during-live-viewing-and-playback)
+and [motion guide](motion/README.md#optional-capture-timestamps) for details.

@@ -78,3 +78,7 @@ This reports observed frame updates rather than the configured frame rate.
 The shared sidebar script polls this endpoint every three seconds and displays
 the camera FPS below Version info on all six sidebar pages. The Javascript
 page also retains its original detailed snapshot-delivery timing readout.
+
+The statistics JSON also contains `server_time_ms` (Unix milliseconds) and
+`utc_offset_minutes` for the optional Stream-page clock. It interpolates between
+updates using a monotonic browser timer and labels the camera-local/UTC offset.

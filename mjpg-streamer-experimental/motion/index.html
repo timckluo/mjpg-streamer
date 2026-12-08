@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Camera motion detection</title>
   <link rel="stylesheet" href="/motion.css">
+  <script src="/time.js" defer></script>
   <script src="/motion.js" defer></script>
 </head>
 <body>
@@ -15,6 +16,7 @@
     <section aria-label="Camera preview">
       <div id="preview-wrap">
         <img id="preview" alt="Live camera preview">
+        <span id="preview-time" class="camera-time-overlay" hidden></span>
         <svg id="areas-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="Draw detection rectangles over the camera image"></svg>
       </div>
       <div class="row"><strong id="motion-state" role="status">Waiting for camera</strong><span id="camera-size"></span></div>
@@ -41,6 +43,12 @@
         <label>Video seconds before motion <input id="pre_roll_seconds" type="number" min="0" max="5" required></label>
         <label>Video seconds after trigger <input id="post_roll_seconds" type="number" min="1" max="30" required></label>
         <small>Clips use the detection frame rate. Changes to resolution or settings finish the current clip.</small>
+      </fieldset>
+      <fieldset><legend>Date &amp; time display</legend>
+        <label class="check"><input id="show_live_time" type="checkbox"> Show capture time on this preview</label>
+        <label class="check"><input id="record_timestamp" type="checkbox"> Embed timestamps in new snapshots and clips</label>
+        <label>Recording / preview time zone <select id="timestamp_timezone"><option value="local">Camera local time</option><option value="UTC">UTC</option></select></label>
+        <small>Embedding is permanent in newly saved media. The playback page also offers a separate, optional time overlay. Save settings to apply.</small>
       </fieldset>
       <fieldset><legend>Webhook notification</legend>
         <label class="check"><input id="webhook_enabled" type="checkbox"> Send a JSON POST for each event</label>

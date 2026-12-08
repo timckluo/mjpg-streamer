@@ -1684,12 +1684,18 @@ void send_stats_JSON(int fd, int input_number)
     }
     pthread_mutex_unlock(&in->db);
     pthread_setcancelstate(cancel_state, NULL);
-    char body[128], buffer[1024];
+    char body[256], buffer[1024];
+    struct timespec now;
+    struct tm local;
+    clock_gettime(CLOCK_REALTIME, &now);
+    time_t seconds = now.tv_sec;
+    long long millis = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    long utc_offset = localtime_r(&seconds, &local) ? local.tm_gmtoff / 60 : 0;
     if (samples >= 2 && last > first) {
         double fps = (samples - 1) * 1000000.0 / (last - first);
-        snprintf(body, sizeof(body), "{\"fps\":%.2f,\"samples\":%u}\n", fps, samples);
+        snprintf(body, sizeof(body), "{\"fps\":%.2f,\"samples\":%u,\"server_time_ms\":%lld,\"utc_offset_minutes\":%ld}\n", fps, samples, millis, utc_offset);
     } else {
-        snprintf(body, sizeof(body), "{\"fps\":null,\"samples\":%u}\n", samples);
+        snprintf(body, sizeof(body), "{\"fps\":null,\"samples\":%u,\"server_time_ms\":%lld,\"utc_offset_minutes\":%ld}\n", samples, millis, utc_offset);
     }
     snprintf(buffer, sizeof(buffer), "HTTP/1.0 200 OK\r\n"
              "Content-Type: application/json\r\n"

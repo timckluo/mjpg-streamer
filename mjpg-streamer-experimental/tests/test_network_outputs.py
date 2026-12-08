@@ -207,6 +207,8 @@ class NetworkOutputs(unittest.TestCase):
             self.assertEqual(response.headers['Content-Type'], 'application/json')
             stats = json.load(response)
         self.assertEqual(stats['samples'], 8)
+        self.assertAlmostEqual(stats['server_time_ms'] / 1000, time.time(), delta=2)
+        self.assertIsInstance(stats['utc_offset_minutes'], int)
         self.assertGreater(stats['fps'], 15)
         self.assertLess(stats['fps'], 60)
         for invalid in ['99', '-1']:

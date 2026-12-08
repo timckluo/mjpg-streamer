@@ -1,7 +1,7 @@
 /* Shared fork UI version. Bump this date when publishing UI updates. */
 (function () {
     'use strict';
-    var version = '2026.12.07';
+    var version = '2026.12.08';
     var repository = 'https://github.com/timckluo/mjpg-streamer';
     function render() {
         var panels = document.querySelectorAll('[data-project-version]');
@@ -33,6 +33,9 @@
                 if (!response.ok) throw new Error('FPS unavailable');
                 return response.json();
             }).then(function (stats) {
+                if (typeof CustomEvent === 'function' && typeof stats.server_time_ms === 'number') {
+                    document.dispatchEvent(new CustomEvent('camera-clock', {detail: stats}));
+                }
                 show(typeof stats.fps === 'number' && isFinite(stats.fps) && stats.fps > 0
                     ? 'Camera: ' + stats.fps.toFixed(1) + ' fps' : 'Camera FPS unavailable');
             }).catch(function () {

@@ -23,13 +23,14 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 DEFAULTS = dict(enabled=False, visual_alert=True, save_snapshot=False, save_video=False,
                 webhook_enabled=False, webhook_url='', pixel_threshold=25,
                 min_changed_percent=3.0, confirm_frames=2, cooldown_seconds=10,
                 sample_fps=3, pre_roll_seconds=2, post_roll_seconds=5,
-                retention_days=7, max_storage_mb=1024, areas=[])
+                retention_days=7, max_storage_mb=1024, areas=[],
+                show_live_time=False, record_timestamp=False, timestamp_timezone="local")
 RANGES = dict(pixel_threshold=(1, 255), min_changed_percent=(0.1, 100),
               confirm_frames=(1, 10), cooldown_seconds=(1, 3600), sample_fps=(1, 10),
               pre_roll_seconds=(0, 5), post_roll_seconds=(1, 30),
@@ -42,7 +43,7 @@ def validate_settings(value):
     if not isinstance(value, dict) or set(value) - set(DEFAULTS):
         raise ValueError('Unknown settings')
     result = dict(DEFAULTS, **value)
-    for key in ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled']:
+    for key in ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled', 'show_live_time', 'record_timestamp']:
         if type(result[key]) is not bool:
             raise ValueError(key + ' must be true or false')
     for key, (low, high) in RANGES.items():
@@ -52,6 +53,8 @@ def validate_settings(value):
         if key in INTEGER_KEYS and int(number) != number:
             raise ValueError(key + ' must be an integer')
         result[key] = int(number) if key in INTEGER_KEYS else float(number)
+    if result['timestamp_timezone'] not in ('local', 'UTC'):
+        raise ValueError('Choose camera local time or UTC')
     url = result['webhook_url']
     if not isinstance(url, str) or len(url) > 2048 or any(c in url for c in '\r\n'):
         raise ValueError('Invalid webhook URL')
@@ -74,6 +77,39 @@ def validate_settings(value):
             raise ValueError('Areas must stay inside the image')
     # Return an independent, JSON-compatible copy.
     return json.loads(json.dumps(result))
+
+
+def frame_time(stamp):
+    local = datetime.datetime.fromtimestamp(stamp).astimezone()
+    return dict(unix=stamp, local=local.strftime('%Y-%m-%d %H:%M:%S %Z'))
+
+
+def timestamped_jpeg(jpeg, stamp, settings):
+    if not settings['record_timestamp']:
+        return jpeg
+    if settings['timestamp_timezone'] == 'UTC':
+        text = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    else:
+        text = frame_time(stamp)['local']
+    with Image.open(io.BytesIO(jpeg)) as original:
+        image = original.convert('RGB')
+        draw = ImageDraw.Draw(image)
+        size = max(8, min(32, image.height // 24))
+        while True:
+            try:
+                font = ImageFont.truetype('DejaVuSansMono.ttf', size)
+            except OSError:
+                font = ImageFont.load_default()
+            box = draw.textbbox((0, 0), text, font=font)
+            if box[2] - box[0] <= image.width - 12 or size <= 6:
+                break
+            size -= 1
+        width, height = box[2] - box[0], box[3] - box[1]
+        draw.rectangle((3, 3, min(image.width - 1, width + 11), height + 11), fill='black')
+        draw.text((7 - box[0], 7 - box[1]), text, font=font, fill='white')
+        output = io.BytesIO()
+        image.save(output, format='JPEG', quality=90)
+        return output.getvalue()
 
 
 def gray_image(jpeg):
@@ -128,7 +164,7 @@ class MotionService:
         self.sequence = 0
         self.status = dict(camera_ok=False, camera_error='', motion=False, scores=[],
                            triggered_areas=[], last_event=None, webhook_status='Not sent',
-                           recording=False, recording_error='', size=None)
+                           recording=False, recording_error='', size=None, capture_time=None, capture_local_time=None)
         self.active_clip = None
         self.protected_clips = set()
         self.recent = collections.deque()
@@ -161,8 +197,23 @@ class MotionService:
         with self.lock:
             result = dict(self.status)
             result.update(enabled=self.settings['enabled'], visual_alert=self.settings['visual_alert'],
-                          ffmpeg_available=bool(self.ffmpeg), sequence=self.sequence)
+                          ffmpeg_available=bool(self.ffmpeg), sequence=self.sequence,
+                          show_live_time=self.settings['show_live_time'],
+                          timestamp_timezone=self.settings['timestamp_timezone'])
             return result
+
+    def event_info(self, directory):
+        event = json.loads((directory / 'event.json').read_text())
+        event['snapshot_url'] = f'/events/{directory.name}/snapshot.jpg' if (directory / 'snapshot.jpg').exists() else None
+        video_id = event.get('video_event_id', directory.name)
+        if not re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', video_id):
+            raise ValueError('Invalid video ID')
+        video_path = self.events / video_id
+        event['video_url'] = f'/events/{video_id}/clip.mp4' if (video_path / 'clip.mp4').exists() else None
+        event['timeline_url'] = f'/events/{video_id}/timeline.json' if (video_path / 'timeline.json').exists() else None
+        event['playback_url'] = f'/playback.html?event={directory.name}' if event['video_url'] else None
+        event['video_pending'] = (video_path / 'clip.mjpeg').exists()
+        return event
 
     def list_events(self):
         result = []
@@ -170,15 +221,9 @@ class MotionService:
             if not directory.is_dir():
                 continue
             try:
-                event = json.loads((directory / 'event.json').read_text())
+                result.append(self.event_info(directory))
             except (OSError, ValueError):
                 continue
-            event['snapshot_url'] = f'/events/{directory.name}/snapshot.jpg' if (directory / 'snapshot.jpg').exists() else None
-            video_id = event.get('video_event_id', directory.name)
-            video_path = self.events / video_id
-            event['video_url'] = f'/events/{video_id}/clip.mp4' if (video_path / 'clip.mp4').exists() else None
-            event['video_pending'] = (video_path / 'clip.mjpeg').exists()
-            result.append(event)
             if len(result) >= 50:
                 break
         return result
@@ -223,6 +268,8 @@ class MotionService:
             clip = self.active_clip
             self.active_clip = None
             clip['stream'].close()
+            atomic_json(clip['path'] / 'timeline.json', dict(fps=clip['fps'], frames=clip['frames'],
+                burned_in=clip['settings']['record_timestamp'], timestamp_timezone=clip['settings']['timestamp_timezone']))
             with self.lock:
                 self.status['recording'] = False
             if not self.queue_job(('video', clip)):
@@ -230,7 +277,12 @@ class MotionService:
                 with self.lock:
                     self.protected_clips.discard(clip['path'])
 
-    def trigger(self, jpeg, scores, triggered, settings, now):
+    def append_clip_frame(self, clip, jpeg, captured_at):
+        clip['stream'].write(timestamped_jpeg(jpeg, captured_at, clip['settings']))
+        clip['frames'].append(frame_time(captured_at))
+
+    def trigger(self, jpeg, scores, triggered, settings, now, captured_at=None):
+        captured_at = time.time() if captured_at is None else captured_at
         event_id = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8]
         event = dict(id=event_id, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                      areas=[index + 1 for index in triggered], changed_percent=scores)
@@ -243,17 +295,17 @@ class MotionService:
             path.mkdir(mode=0o700)
             atomic_json(path / 'event.json', event)
             if settings['save_snapshot']:
-                (path / 'snapshot.jpg').write_bytes(jpeg)
+                (path / 'snapshot.jpg').write_bytes(timestamped_jpeg(jpeg, captured_at, settings))
             if settings['save_video'] and not self.active_clip:
                 with self.lock:
                     self.protected_clips.add(path)
                 stream = (path / 'clip.mjpeg').open('wb')
-                for stamp, frame in self.recent:
-                    if now - stamp <= settings['pre_roll_seconds']:
-                        stream.write(frame)
-                stream.write(jpeg)
                 self.active_clip = dict(path=path, stream=stream, fps=settings['sample_fps'],
-                                        until=now + settings['post_roll_seconds'])
+                                        until=now + settings['post_roll_seconds'], settings=settings, frames=[])
+                for stamp, capture_stamp, frame in self.recent:
+                    if now - stamp <= settings['pre_roll_seconds']:
+                        self.append_clip_frame(self.active_clip, frame, capture_stamp)
+                self.append_clip_frame(self.active_clip, jpeg, captured_at)
                 with self.lock:
                     self.status['recording'] = True
         if settings['webhook_enabled']:
@@ -309,6 +361,7 @@ class MotionService:
                     jpeg = response.read(16 * 1024 * 1024 + 1)
                 if len(jpeg) > 16 * 1024 * 1024:
                     raise ValueError('Camera frame too large')
+                captured_at = time.time()
                 current, current_size = gray_image(jpeg)
                 now = time.monotonic()
                 with self.lock:
@@ -328,16 +381,17 @@ class MotionService:
                     self.latest = jpeg
                     self.sequence += 1
                     self.status.update(camera_ok=True, camera_error='', size=list(size), scores=scores,
-                                       motion=bool(triggered), triggered_areas=triggered)
+                                       motion=bool(triggered), triggered_areas=triggered,
+                                       capture_time=captured_at, capture_local_time=frame_time(captured_at)['local'])
                     self.frame_ready.notify_all()
                 if self.active_clip:
-                    self.active_clip['stream'].write(jpeg)
+                    self.append_clip_frame(self.active_clip, jpeg, captured_at)
                     if now >= self.active_clip['until'] or not settings['enabled']:
                         self.finish_clip()
                 if triggered and now - self.last_event >= settings['cooldown_seconds']:
-                    self.trigger(jpeg, scores, triggered, settings, now)
+                    self.trigger(jpeg, scores, triggered, settings, now, captured_at)
                     self.last_event = now
-                self.recent.append((now, jpeg))
+                self.recent.append((now, captured_at, jpeg))
                 while self.recent and (now - self.recent[0][0] > settings['pre_roll_seconds'] or len(self.recent) > 50):
                     self.recent.popleft()
                 previous = current
@@ -380,6 +434,55 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_media(self, target):
+        if not target.is_file():
+            self.send(404, {'error': 'Recording not found'})
+            return
+        size = target.stat().st_size
+        start, end, partial = 0, size - 1, False
+        requested = self.headers.get('Range')
+        if requested:
+            match = re.fullmatch(r'bytes=(\d*)-(\d*)', requested)
+            try:
+                if not match or not any(match.groups()) or not size:
+                    raise ValueError()
+                left, right = match.groups()
+                if left:
+                    start = int(left)
+                    end = min(size - 1, int(right)) if right else size - 1
+                else:
+                    suffix = int(right)
+                    if suffix <= 0:
+                        raise ValueError()
+                    start = max(0, size - suffix)
+                if start >= size or start > end:
+                    raise ValueError()
+                partial = True
+            except ValueError:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+        self.send_response(206 if partial else 200)
+        self.send_header('Content-Type', {'.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.json': 'application/json'}[target.suffix])
+        self.send_header('Accept-Ranges', 'bytes')
+        if partial:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        remaining = max(0, end - start + 1)
+        self.send_header('Content-Length', str(remaining))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        with target.open('rb') as source:
+            source.seek(start)
+            while remaining:
+                data = source.read(min(65536, remaining))
+                if not data:
+                    break
+                self.wfile.write(data)
+                remaining -= len(data)
+
     def do_GET(self):
         service = self.server.service
         path = urlsplit(self.path).path
@@ -390,26 +493,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, service.public_status())
             elif path == '/api/events':
                 self.send(200, service.list_events())
+            elif re.fullmatch(r'/api/events/\d{8}T\d{6}-[0-9a-f]{8}', path):
+                try:
+                    self.send(200, service.event_info(service.events / path.rsplit('/', 1)[1]))
+                except (OSError, ValueError):
+                    self.send(404, {'error': 'Event not found'})
+            elif path == '/time.js':
+                self.send(200, (Path(__file__).parent.parent / 'www/time.js').read_bytes(), 'application/javascript')
             elif path == '/api/preview.jpg':
                 with service.lock:
                     jpeg = service.latest if service.status['camera_ok'] else None
                 self.send(200, jpeg, 'image/jpeg') if jpeg else self.send(503, {'error': 'Camera unavailable'})
-            elif path in ('/', '/motion.js', '/motion.css'):
-                name = {'/': 'index.html', '/motion.js': 'motion.js', '/motion.css': 'motion.css'}[path]
-                mime = {'index.html': 'text/html; charset=utf-8', 'motion.js': 'application/javascript', 'motion.css': 'text/css'}[name]
+            elif path in ('/', '/motion.js', '/motion.css', '/playback.html', '/playback.js'):
+                name = {'/': 'index.html', '/motion.js': 'motion.js', '/motion.css': 'motion.css', '/playback.html': 'playback.html', '/playback.js': 'playback.js'}[path]
+                mime = {'index.html': 'text/html; charset=utf-8', 'motion.js': 'application/javascript', 'motion.css': 'text/css', 'playback.html': 'text/html; charset=utf-8', 'playback.js': 'application/javascript'}[name]
                 self.send(200, (Path(__file__).parent / name).read_bytes(), mime)
-            elif re.fullmatch(r'/events/\d{8}T\d{6}-[0-9a-f]{8}/(snapshot\.jpg|clip\.mp4)', path):
-                target = service.events / path.removeprefix('/events/')
-                if not target.is_file():
-                    self.send(404, {'error': 'Recording not found'})
-                    return
-                self.send_response(200)
-                self.send_header('Content-Type', 'video/mp4' if target.suffix == '.mp4' else 'image/jpeg')
-                self.send_header('Content-Length', str(target.stat().st_size))
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-                with target.open('rb') as source:
-                    shutil.copyfileobj(source, self.wfile)
+            elif re.fullmatch(r'/events/\d{8}T\d{6}-[0-9a-f]{8}/(snapshot\.jpg|clip\.mp4|timeline\.json)', path):
+                self.send_media(service.events / path.removeprefix('/events/'))
             else:
                 self.send(404, {'error': 'Not found'})
         except (BrokenPipeError, ConnectionResetError):

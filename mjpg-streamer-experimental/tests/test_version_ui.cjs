@@ -32,7 +32,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
     vm.runInNewContext(fs.readFileSync(path.join(root, 'version.js'), 'utf8'), context);
     callback(); await flush();
-    assert(versions[0].children.some(node => node.textContent === 'Web UI 2026.12.07'));
+    assert(versions[0].children.some(node => node.textContent === 'Web UI 2026.12.08'));
     assert(runtime.every(panel => panel.textContent === 'Camera: 30.0 fps'));
     hidden = true; const before = calls; interval(); await flush(); assert.equal(calls, before);
     hidden = false; reply = {fps: null}; interval(); await flush();

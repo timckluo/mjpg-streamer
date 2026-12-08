@@ -3,7 +3,7 @@
     const ids = ['enabled', 'visual_alert', 'save_snapshot', 'save_video', 'webhook_enabled',
         'webhook_url', 'pixel_threshold', 'min_changed_percent', 'confirm_frames',
         'cooldown_seconds', 'sample_fps', 'pre_roll_seconds', 'post_roll_seconds',
-        'retention_days', 'max_storage_mb'];
+        'retention_days', 'max_storage_mb', 'show_live_time', 'record_timestamp', 'timestamp_timezone'];
     const $ = id => document.getElementById(id);
     const overlay = $('areas-overlay');
     const ns = 'http://www.w3.org/2000/svg';
@@ -118,8 +118,8 @@
         events.forEach(event => {
             const li = document.createElement('li');
             li.appendChild(document.createTextNode(new Date(event.timestamp).toLocaleString() + ' — areas ' + event.areas.join(', ') + ' '));
-            [['snapshot_url', 'Snapshot'], ['video_url', 'MP4 clip']].forEach(([key, text]) => {
-                if (event[key]) { const link = document.createElement('a'); link.href = event[key]; link.textContent = text; link.target = '_blank'; link.rel = 'noopener'; li.appendChild(link); }
+            [['snapshot_url', 'Snapshot'], ['playback_url', 'Play clip'], ['video_url', 'Download MP4']].forEach(([key, text]) => {
+                if (event[key]) { const link = document.createElement('a'); link.href = event[key]; link.textContent = text; if (key === 'video_url') link.setAttribute('download', ''); else { link.target = '_blank'; link.rel = 'noopener'; } li.appendChild(link); }
             });
             if (event.video_pending) li.appendChild(document.createTextNode('Clip processing…'));
             $('events').appendChild(li);
@@ -136,6 +136,8 @@
             $('motion-state').textContent = !status.camera_ok ? status.camera_error : !status.enabled ? 'Detection off' : visual && status.motion ? 'Motion in area(s): ' + triggered.map(i => i + 1).join(', ') : visual ? 'Monitoring selected areas' : 'Detection running; visual alerts off';
             $('camera-size').textContent = status.size ? status.size.join(' × ') : '';
             $('webhook-state').textContent = status.webhook_status;
+            $('preview-time').hidden = !status.show_live_time || !status.camera_ok;
+            $('preview-time').textContent = status.capture_time ? CameraTime.recorded({unix: status.capture_time, local: status.capture_local_time}, status.timestamp_timezone) : 'Capture time unavailable';
             if (status.size) $('preview-wrap').style.aspectRatio = status.size[0] + ' / ' + status.size[1];
             if (status.camera_ok && (status.sequence !== sequence || previewFailed)) { sequence = status.sequence; preview(); }
             if (status.last_event && visual) lastEvent = status.last_event;

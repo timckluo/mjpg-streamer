@@ -1,5 +1,7 @@
 # Motion detection
 
+**Tested on Raspberry Pi 5 running Raspberry Pi OS only.**
+
 This companion watches an existing MJPG-streamer through its snapshot API.
 Detection runs on the server even when no browser is open. It never opens the
 camera device itself, so streaming and live resolution controls keep working.
@@ -53,6 +55,28 @@ not person/object recognition. Lighting changes and camera movement can trigger
 it; very small or slow motion can be missed. The preview uses the sampling rate;
 the **Full-rate stream** link returns to the original stream and resolution UI.
 
+## Optional capture timestamps
+
+The **Date & time display** settings control the preview overlay, timestamp
+embedding in new saved media, and the camera-local/UTC choice. The two switches
+start off.
+Preview clocks use the frame's server capture time. Timestamp drawing happens
+only on recording copies, after analysis, so it cannot trigger detection.
+Embedding JPEG text adds CPU work; a suitable DejaVu font is used when available.
+
+Every new MP4 has a `timeline.json` containing its input frame rate and each
+frame's UTC Unix time and camera-local label, including pre-roll frames. The
+**Play clip** page maps video position to those frames. The optional overlay
+stays tied to the recorded time while paused, seeking, or changing speed.
+Video byte-range responses support seeking without downloading the whole clip.
+
+The player's **Show recorded date & time** and time-zone preferences are saved
+in that browser. Timestamp embedding is independent and permanent in new files.
+It applies to both event snapshots and clips. Preserve sidecars when moving
+recordings; retention removes each event directory and its metadata together.
+Older recordings lack those per-frame times and display the known event time
+and elapsed playback position. They are not rewritten.
+
 ## Recordings and notifications
 
 Settings and events default to `~/.local/state/mjpg-motion/`; override with
@@ -79,6 +103,7 @@ A direct Telegram/Discord URL expecting its own message schema needs an adapter.
 python3 -m unittest discover -s tests -v
 node --check motion.js
 node tests/test_ui.cjs
+node ../tests/test_time_ui.cjs
 ```
 
 Tests use synthetic frames and a loopback receiver, checking area exclusion,

@@ -1,0 +1,6 @@
+.camera-time-overlay {
+    position: absolute; top: 10px; left: 10px; z-index: 5;
+    padding: 5px 8px; color: #fff; background: rgba(0, 0, 0, 0.75);
+    font: 13px/1.4 monospace; pointer-events: none; white-space: nowrap;
+}
+.camera-time-overlay[hidden] { display: none; }
