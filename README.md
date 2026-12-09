@@ -137,6 +137,10 @@ Adjust the example service's user and paths for your machine.
 below the list to append older items, with no 50-item viewing limit. The loaded
 count and end-of-list status are shown. Expanded lists stay in place during
 background updates; **Newest** or changing the filter starts a fresh list.
+Use **Delete snapshot** or **Delete clip** on an item and confirm to permanently
+remove that media. Other media and event metadata are kept. Clip deletion also
+removes its timestamp sidecar and affects any motion events sharing that clip.
+Active recordings and clips being processed cannot be deleted.
 
 ### Date/time during live viewing and playback
 

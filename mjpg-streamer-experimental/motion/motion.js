@@ -14,6 +14,7 @@
     let recordingEnabled = false, recordingAction = false, olderPage = false, lastRecording = null;
     let archiveBusy = false, archiveVersion = 0, archiveCount = 0, archiveHasMore = false;
     const archiveIds = new Set();
+    const archiveEntries = new Map();
     const streamURL = new URL(window.location.href);
     streamURL.port = '8080'; streamURL.pathname = '/stream.html'; streamURL.search = ''; streamURL.hash = '';
     $('stream-link').href = streamURL.href;
@@ -145,7 +146,7 @@
     function resetRecordings() {
         // Ignore requests for the previous filter/list that finish after a reset.
         archiveVersion++; archiveBusy = false; olderPage = false;
-        lastRecording = null; archiveCount = 0; archiveHasMore = false; archiveIds.clear();
+        lastRecording = null; archiveCount = 0; archiveHasMore = false; archiveIds.clear(); archiveEntries.clear();
         $('events').replaceChildren(); $('archive-status').textContent = 'Loading recordings…';
         return loadRecordings();
     }
@@ -166,25 +167,68 @@
         poll();
     });
     function renderEvents(events, append = false) {
-        if (!append) { $('events').replaceChildren(); archiveIds.clear(); archiveCount = 0; }
+        if (!append) { archiveIds.clear(); archiveEntries.clear(); archiveCount = 0; }
         const cursor = events.length ? events[events.length - 1].id : null;
         archiveHasMore = events.length === 50 && (!append || cursor !== lastRecording);
         if (cursor) lastRecording = cursor;
-        if (!events.length && !archiveCount) { const li = document.createElement('li'); li.textContent = 'No saved events yet.'; $('events').appendChild(li); }
         events.forEach(event => {
             if (archiveIds.has(event.id)) return;
-            archiveIds.add(event.id); archiveCount++;
+            archiveIds.add(event.id); archiveEntries.set(event.id, event); archiveCount++;
+        });
+        renderArchiveRows();
+        $('archive-status').textContent = archiveCount ? 'Showing ' + archiveCount + ' recordings/events. ' +
+            (archiveHasMore ? 'Load more to see older items.' : 'No more older items.') +
+            (olderPage ? ' Select Newest to refresh the list.' : '') : 'No recordings/events match this filter.';
+    }
+    async function deleteMedia(event, media) {
+        if (archiveBusy) return;
+        const warning = media === 'clip'
+            ? 'Permanently delete this clip and its timestamps? Shared motion events will also lose access to this clip. This cannot be undone.'
+            : 'Permanently delete this snapshot? This cannot be undone.';
+        if (!window.confirm(warning)) return;
+        const version = archiveVersion;
+        archiveBusy = true; archiveControls(); renderArchiveRows();
+        try {
+            const result = await api('/api/events/' + event.id + '/delete', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({media: media})
+            });
+            if (version !== archiveVersion) return;
+            if (media === 'clip') {
+                for (const entry of archiveEntries.values()) {
+                    if ((entry.clip_id || entry.id) === result.clip_id) {
+                        Object.assign(entry, {video_url: null, playback_url: null, timeline_url: null, has_clip: false, clip_deletable: false, video_pending: false});
+                    }
+                }
+            }
+            archiveEntries.set(event.id, result.event);
+            $('archive-status').textContent = 'Deleted ' + media + '. Showing ' + archiveCount + ' recordings/events.';
+        } catch (error) {
+            if (version === archiveVersion) $('archive-status').textContent = 'Could not delete ' + media + ': ' + error.message;
+        } finally {
+            if (version === archiveVersion) { archiveBusy = false; archiveControls(); renderArchiveRows(); }
+        }
+    }
+    function renderArchiveRows() {
+        $('events').replaceChildren();
+        if (!archiveCount) { const li = document.createElement('li'); li.textContent = 'No saved events yet.'; $('events').appendChild(li); }
+        archiveEntries.forEach(event => {
             const li = document.createElement('li');
             li.appendChild(document.createTextNode(new Date(event.timestamp).toLocaleString() + (event.recording_type === 'continuous' ? ' — Continuous clip ' : ' — areas ' + event.areas.join(', ') + ' ')));
             [['snapshot_url', 'Snapshot'], ['playback_url', 'Play clip'], ['video_url', 'Download MP4']].forEach(([key, text]) => {
                 if (event[key]) { const link = document.createElement('a'); link.href = event[key]; link.textContent = text; if (key === 'video_url') link.setAttribute('download', ''); else { link.target = '_blank'; link.rel = 'noopener'; } li.appendChild(link); }
             });
+            for (const media of ['snapshot', 'clip']) {
+                if (media === 'snapshot' ? !event.snapshot_url : !event.has_clip && !event.video_url) continue;
+                const button = document.createElement('button');
+                button.type = 'button'; button.textContent = 'Delete ' + media; button.className = 'delete-media';
+                button.disabled = archiveBusy || event[media === 'snapshot' ? 'snapshot_deletable' : 'clip_deletable'] === false;
+                if (button.disabled && !archiveBusy) button.title = 'Wait until recording/processing finishes';
+                button.addEventListener('click', () => deleteMedia(event, media)); li.appendChild(button);
+            }
             if (event.video_pending) li.appendChild(document.createTextNode('Recording / processing…'));
+            else if (!event.snapshot_url && !event.video_url && !event.has_clip) li.appendChild(document.createTextNode('No saved media.'));
             $('events').appendChild(li);
         });
-        $('archive-status').textContent = archiveCount ? 'Showing ' + archiveCount + ' recordings/events. ' +
-            (archiveHasMore ? 'Load more to see older items.' : 'No more older items.') +
-            (olderPage ? ' Select Newest to refresh the list.' : '') : 'No recordings/events match this filter.';
     }
     async function poll() {
         if (pollBusy || !loaded) return;

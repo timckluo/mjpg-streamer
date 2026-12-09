@@ -99,6 +99,13 @@ without removing existing rows. Continue loading until the end-of-list message
 appears. A counter shows how many items are loaded. Background status updates
 preserve an expanded list; **Newest** or a filter change resets it to the latest
 batch. Failed requests can be retried without losing loaded items.
+Use **Delete snapshot** or **Delete clip** beside an item and confirm to remove
+that media permanently. Deleting a snapshot keeps its clip; deleting a clip keeps
+snapshots and removes its MP4, raw/temporary video (if present), and timestamp
+sidecar. Several overlapping motion events can share one clip: deleting it removes
+playback from all of those events. Event metadata stays in the archive. Active
+recordings and processing jobs are protected; wait for them to finish. Deletion
+keeps the current expanded list and updates shared clip links in loaded rows.
 Play/download completed clips there; a running segment
 becomes playable when rotated or stopped. Optional burned-in timestamps apply to
 both types. Encoding 1080p with timestamps adds CPU load; reduce the FPS limit

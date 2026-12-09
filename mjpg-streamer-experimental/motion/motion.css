@@ -53,3 +53,5 @@ select { font: inherit; padding: 8px; }
 .playback-frame:-webkit-full-screen { max-width: none; width: 100%; height: 100%; display: flex; flex-direction: column; background: black; }
 .playback-frame:-webkit-full-screen video { flex: 1; min-height: 0; object-fit: contain; }
 .playback-frame:-webkit-full-screen .playback-transport { flex: none; max-height: 45vh; overflow: auto; }
+
+#events .delete-media { margin: 4px 8px 4px 0; padding: 5px 9px; color: #a51b1b; border-color: #cba4a4; }

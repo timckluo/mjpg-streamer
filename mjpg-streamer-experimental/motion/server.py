@@ -259,9 +259,36 @@ class MotionService:
         event['video_url'] = f'/events/{video_id}/clip.mp4' if (video_path / 'clip.mp4').exists() else None
         event['timeline_url'] = f'/events/{video_id}/timeline.json' if (video_path / 'timeline.json').exists() else None
         event['playback_url'] = f'/playback.html?event={directory.name}' if event['video_url'] else None
+        event['clip_id'] = video_id
+        event['has_clip'] = any((video_path / name).exists() for name in ('clip.mp4', 'clip.mjpeg', 'clip.tmp.mp4'))
         with self.lock:
+            event['snapshot_deletable'] = bool(event['snapshot_url']) and directory not in self.protected_clips
+            event['clip_deletable'] = event['has_clip'] and video_path not in self.protected_clips
             event['video_pending'] = video_path in self.protected_clips or (video_path / 'clip.mjpeg').exists()
         return event
+
+    def delete_media(self, identity, media):
+        if not re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', identity) or media not in ('snapshot', 'clip'):
+            raise ValueError('Invalid recording or media type')
+        # Share retention's lock and keep settings/active-clip checks stable until
+        # unlink completes. Only known media files inside managed events are touched.
+        with self.prune_lock, self.lock:
+            directory = self.events / identity
+            if not managed_event(directory):
+                raise FileNotFoundError('Recording not found')
+            event = self.event_info(directory)
+            target = directory if media == 'snapshot' else directory.parent / event['clip_id']
+            if not managed_event(target):
+                raise FileNotFoundError('Recording not found')
+            if target in self.protected_clips:
+                raise RuntimeError('Recording is active or processing; try again after it finishes')
+            names = ('snapshot.jpg',) if media == 'snapshot' else ('clip.mp4', 'clip.mjpeg', 'clip.tmp.mp4', 'timeline.json')
+            paths = [target / name for name in names if (target / name).exists() or (target / name).is_symlink()]
+            if not paths:
+                raise FileNotFoundError('Media already removed or unavailable')
+            for path in paths:
+                path.unlink()
+            return dict(deleted=media, clip_id=event['clip_id'], event=self.event_info(directory))
 
     def list_events(self, before=None, kind=None):
         result = []
@@ -590,7 +617,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers.get('Host'):
             self.send(403, {'error': 'Origin rejected'})
             return
-        if urlsplit(self.path).path not in ('/api/settings', '/api/recording'):
+        delete_match = re.fullmatch(r'/api/events/(\d{8}T\d{6}-[0-9a-f]{8})/delete', urlsplit(self.path).path)
+        if not delete_match and urlsplit(self.path).path not in ('/api/settings', '/api/recording'):
             self.send(404, {'error': 'Not found'})
             return
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
@@ -601,6 +629,11 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError('Invalid settings size')
             value = json.loads(self.rfile.read(length))
+            if delete_match:
+                if not isinstance(value, dict) or set(value) != {'media'} or value['media'] not in ('snapshot', 'clip'):
+                    raise ValueError('Choose snapshot or clip to delete')
+                self.send(200, self.server.service.delete_media(delete_match.group(1), value['media']))
+                return
             if urlsplit(self.path).path == '/api/recording':
                 if not isinstance(value, dict) or set(value) != {'enabled'} or type(value['enabled']) is not bool:
                     raise ValueError('Recording requires an enabled boolean')
@@ -611,6 +644,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.server.service.save_settings(value, check_storage=check_storage))
         except (ValueError, TypeError) as error:
             self.send(400, {'error': str(error)})
+        except FileNotFoundError:
+            self.send(404, {'error': 'Media already removed or unavailable'})
+        except RuntimeError as error:
+            self.send(409, {'error': str(error)})
+        except OSError:
+            self.send(500, {'error': 'Could not remove media; check recording directory permissions'})
 
 
 class Server(ThreadingHTTPServer):
