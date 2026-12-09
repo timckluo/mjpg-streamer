@@ -93,8 +93,13 @@ and save. Parent directories must allow traversal by the service user. If storag
 is unavailable, recording reports an error instead of silently changing folders.
 Use `--no-restart` to schedule the restart yourself.
 
-**Recordings & events** filters continuous clips and motion events, with **Older**
-and **Newest** paging. Play/download completed clips there; a running segment
+**Recordings & events** filters continuous clips and motion events. The initial
+batch is 50 items; **Load 50 more** above or below the list appends older items
+without removing existing rows. Continue loading until the end-of-list message
+appears. A counter shows how many items are loaded. Background status updates
+preserve an expanded list; **Newest** or a filter change resets it to the latest
+batch. Failed requests can be retried without losing loaded items.
+Play/download completed clips there; a running segment
 becomes playable when rotated or stopped. Optional burned-in timestamps apply to
 both types. Encoding 1080p with timestamps adds CPU load; reduce the FPS limit
 if needed. This feature is tested only on Raspberry Pi 5 running Raspberry Pi OS.
@@ -156,6 +161,7 @@ A direct Telegram/Discord URL expecting its own message schema needs an adapter.
 python3 -m unittest discover -s tests -v
 node --check motion.js
 node tests/test_ui.cjs
+node tests/test_archive_ui.cjs
 node ../tests/test_time_ui.cjs
 node ../tests/test_playback_fullscreen.cjs
 node ../tests/test_playback_controls.cjs

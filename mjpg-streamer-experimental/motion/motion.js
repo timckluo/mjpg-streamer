@@ -12,6 +12,8 @@
     let pollBusy = false, pollCount = 0, sequence = -1, previewFailed = false;
     let lastEvent = null;
     let recordingEnabled = false, recordingAction = false, olderPage = false, lastRecording = null;
+    let archiveBusy = false, archiveVersion = 0, archiveCount = 0, archiveHasMore = false;
+    const archiveIds = new Set();
     const streamURL = new URL(window.location.href);
     streamURL.port = '8080'; streamURL.pathname = '/stream.html'; streamURL.search = ''; streamURL.hash = '';
     $('stream-link').href = streamURL.href;
@@ -119,19 +121,38 @@
         if (before) query.set('before', before);
         return '/api/events' + (query.toString() ? '?' + query.toString() : '');
     }
-    $('recording-filter').addEventListener('change', async () => {
-        olderPage = false;
-        try { renderEvents(await api(eventURL())); } catch (error) { message(error.message, true); }
-    });
-    $('newest-recordings').addEventListener('click', async () => {
-        olderPage = false;
-        try { renderEvents(await api(eventURL())); } catch (error) { message(error.message, true); }
-    });
-    $('older-recordings').addEventListener('click', async () => {
-        if (!lastRecording) return;
-        try { const events = await api(eventURL(lastRecording)); olderPage = true; renderEvents(events); }
-        catch (error) { message(error.message, true); }
-    });
+    function archiveControls() {
+        for (const id of ['older-recordings', 'more-recordings']) {
+            $(id).disabled = archiveBusy || !archiveHasMore;
+            $(id).textContent = archiveBusy ? 'Loading…' : 'Load 50 more';
+        }
+    }
+    async function loadRecordings(append = false) {
+        if (archiveBusy || (append && (!lastRecording || !archiveHasMore))) return;
+        const version = archiveVersion;
+        archiveBusy = true; archiveControls();
+        try {
+            const events = await api(eventURL(append ? lastRecording : null));
+            if (version !== archiveVersion) return;
+            if (append) olderPage = true;
+            renderEvents(events, append);
+        } catch (error) {
+            if (version === archiveVersion) $('archive-status').textContent = 'Could not load recordings: ' + error.message + '. Try again.';
+        } finally {
+            if (version === archiveVersion) { archiveBusy = false; archiveControls(); }
+        }
+    }
+    function resetRecordings() {
+        // Ignore requests for the previous filter/list that finish after a reset.
+        archiveVersion++; archiveBusy = false; olderPage = false;
+        lastRecording = null; archiveCount = 0; archiveHasMore = false; archiveIds.clear();
+        $('events').replaceChildren(); $('archive-status').textContent = 'Loading recordings…';
+        return loadRecordings();
+    }
+    $('recording-filter').addEventListener('change', resetRecordings);
+    $('newest-recordings').addEventListener('click', resetRecordings);
+    $('older-recordings').addEventListener('click', () => loadRecordings(true));
+    $('more-recordings').addEventListener('click', () => loadRecordings(true));
     $('continuous-toggle').addEventListener('click', async () => {
         if (recordingAction) return;
         recordingAction = true; $('continuous-toggle').disabled = true;
@@ -144,12 +165,15 @@
         finally { recordingAction = false; }
         poll();
     });
-    function renderEvents(events) {
-        lastRecording = events.length ? events[events.length - 1].id : null;
-        $('older-recordings').disabled = events.length < 50;
-        $('events').replaceChildren();
-        if (!events.length) { const li = document.createElement('li'); li.textContent = 'No saved events yet.'; $('events').appendChild(li); }
+    function renderEvents(events, append = false) {
+        if (!append) { $('events').replaceChildren(); archiveIds.clear(); archiveCount = 0; }
+        const cursor = events.length ? events[events.length - 1].id : null;
+        archiveHasMore = events.length === 50 && (!append || cursor !== lastRecording);
+        if (cursor) lastRecording = cursor;
+        if (!events.length && !archiveCount) { const li = document.createElement('li'); li.textContent = 'No saved events yet.'; $('events').appendChild(li); }
         events.forEach(event => {
+            if (archiveIds.has(event.id)) return;
+            archiveIds.add(event.id); archiveCount++;
             const li = document.createElement('li');
             li.appendChild(document.createTextNode(new Date(event.timestamp).toLocaleString() + (event.recording_type === 'continuous' ? ' — Continuous clip ' : ' — areas ' + event.areas.join(', ') + ' ')));
             [['snapshot_url', 'Snapshot'], ['playback_url', 'Play clip'], ['video_url', 'Download MP4']].forEach(([key, text]) => {
@@ -158,6 +182,9 @@
             if (event.video_pending) li.appendChild(document.createTextNode('Recording / processing…'));
             $('events').appendChild(li);
         });
+        $('archive-status').textContent = archiveCount ? 'Showing ' + archiveCount + ' recordings/events. ' +
+            (archiveHasMore ? 'Load more to see older items.' : 'No more older items.') +
+            (olderPage ? ' Select Newest to refresh the list.' : '') : 'No recordings/events match this filter.';
     }
     async function poll() {
         if (pollBusy || !loaded) return;
@@ -186,7 +213,7 @@
             if (status.last_event && visual) lastEvent = status.last_event;
             if (!dirty && status.recording_error) message(status.recording_error, true);
             if (!status.ffmpeg_available) { $('save_video').disabled = true; $('save_video').title = 'Install ffmpeg on the server to enable clips'; }
-            if (pollCount++ % 5 === 0 && !olderPage) renderEvents(await api(eventURL()));
+            if (pollCount++ % 5 === 0 && !olderPage) await loadRecordings();
             draw();
         } catch (error) { if (!dirty) message('Motion service unavailable; retrying…', true); }
         finally { pollBusy = false; }

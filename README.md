@@ -133,6 +133,11 @@ See the [motion guide](mjpg-streamer-experimental/motion/README.md) for all
 settings, storage behavior, webhook format, and the p6 systemd installation example.
 Adjust the example service's user and paths for your machine.
 
+**Recordings & events** initially loads 50 items. Use **Load 50 more** above or
+below the list to append older items, with no 50-item viewing limit. The loaded
+count and end-of-list status are shown. Expanded lists stay in place during
+background updates; **Newest** or changing the filter starts a fresh list.
+
 ### Date/time during live viewing and playback
 
 On the **Stream** page, enable **Show date & time** and choose camera-local time
@@ -218,6 +223,7 @@ node tests/test_playback_controls.cjs
 node --check www/resolution.js
 node --check motion/motion.js
 node motion/tests/test_ui.cjs
+node motion/tests/test_archive_ui.cjs
 ```
 
 Tests require Python Pillow, NumPy, PyAV, FFmpeg/ffprobe, and Node.js for JavaScript

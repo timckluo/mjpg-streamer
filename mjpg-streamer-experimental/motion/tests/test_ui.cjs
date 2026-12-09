@@ -21,7 +21,7 @@ let settings = {enabled: false, visual_alert: true, save_snapshot: false, save_v
     post_roll_seconds: 5, retention_days: 7, max_storage_mb: 1024, areas: []};
 const elements = {};
 for (const id of [...booleans, ...numbers, 'webhook_url', 'areas-overlay', 'preview', 'preview-wrap',
-    'recording_directory', 'recording-directory-info', 'continuous-toggle', 'continuous-state', 'recording-filter', 'newest-recordings', 'older-recordings', 'timestamp_timezone', 'preview-time', 'stream-link', 'clear-areas', 'area-list', 'settings-form', 'message', 'save', 'events',
+    'recording_directory', 'recording-directory-info', 'continuous-toggle', 'continuous-state', 'recording-filter', 'newest-recordings', 'older-recordings', 'more-recordings', 'archive-status', 'timestamp_timezone', 'preview-time', 'stream-link', 'clear-areas', 'area-list', 'settings-form', 'message', 'save', 'events',
     'motion-state', 'camera-size', 'webhook-state']) elements[id] = new Element(booleans.includes(id) ? 'checkbox' : numbers.includes(id) ? 'number' : 'url');
 let interval, saved = null, failSave = false;
 elements['recording-filter'].value = 'all';

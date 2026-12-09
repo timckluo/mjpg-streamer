@@ -28,9 +28,11 @@
       <div class="row">
         <label>Show <select id="recording-filter"><option value="all">All recordings/events</option><option value="continuous">Continuous clips</option><option value="motion">Motion events</option></select></label>
         <button type="button" id="newest-recordings">Newest</button>
-        <button type="button" id="older-recordings" disabled>Older recordings</button>
+        <button type="button" id="older-recordings" disabled>Load 50 more</button>
       </div>
+      <p id="archive-status" role="status" aria-live="polite">Loading recordings…</p>
       <ol id="events"><li>No saved events yet.</li></ol>
+      <button type="button" id="more-recordings" disabled>Load 50 more</button>
     </section>
     <form id="settings-form">
       <fieldset><legend>Detection</legend>
